@@ -21,6 +21,7 @@ import androidx.compose.ui.awt.ComposeDialog
 import androidx.compose.ui.graphics.Color
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
+import io.github.rwpp.desktop.DesktopLauncherOverlay
 import io.github.rwpp.ui.ResourceBrowserFloatingExit
 import io.github.rwpp.widget.LocalDialogInteractive
 import kotlinx.coroutines.delay
@@ -45,7 +46,9 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.imageio.ImageIO
+import javax.swing.JDialog
 import javax.swing.JFrame
+import javax.swing.JPanel
 import javax.swing.SwingUtilities
 import kotlin.math.abs
 import kotlin.test.Test
@@ -55,14 +58,26 @@ import kotlin.test.assertTrue
 /** 真实 Chromium 冷启动与 SSO 首屏回归；单独运行 RWJS_BROWSER_NATIVE_TEST=1。 */
 class BrowserStartupNativeTest {
     @Test
-    fun startupAndForumHandoffKeepPlaceholderUntilContentIsReady() {
+    fun startupAndForumHandoffKeepPlaceholderUntilContentIsReady() = BrowserStartupFixture().run()
+}
+
+class BrowserPageFallbackNativeTest {
+    @Test
+    fun swingFallbackReceivesNativeBrowserClicks() = BrowserStartupFixture(swingFallback = true).run()
+}
+
+private class BrowserStartupFixture(private val swingFallback: Boolean = false) {
+    fun run() {
         assumeTrue(System.getenv("RWJS_BROWSER_NATIVE_TEST") == "1")
         assumeFalse(GraphicsEnvironment.isHeadless())
+        val windows = System.getProperty("os.name").startsWith("Windows", ignoreCase = true)
+        if (swingFallback) assumeTrue(windows)
         // 与桌面入口一致：浮层必须使用原生窗口，才能覆盖 Chromium heavyweight 子窗口。
         System.setProperty("compose.layers.type", "WINDOW")
+        if (swingFallback) System.setProperty("skiko.renderApi", "SOFTWARE")
         val windowLayers = Class.forName("io.github.rwpp.desktop.DesktopWindowLayers")
         val installed = windowLayers.getMethod("install").invoke(windowLayers.getField("INSTANCE").get(null))
-        if (System.getProperty("os.name").startsWith("Windows")) assertTrue(installed == true)
+        if (windows) assertTrue(installed == true)
         prepareDesktopKernelForTest()
 
         val bootstrapRequested = CompletableFuture<Unit>()
@@ -132,20 +147,24 @@ class BrowserStartupNativeTest {
             start()
         }
         val base = "http://127.0.0.1:${server.address.port}"
-        val initial = EmbeddedBrowserState("$base/sso/client", "$base/home").apply {
-            clientAuthenticating = true
+        val initial = if (swingFallback) {
+            EmbeddedBrowserState("$base/home")
+        } else {
+            EmbeddedBrowserState("$base/sso/client", "$base/home").apply { clientAuthenticating = true }
         }
         val selected = mutableStateOf<EmbeddedBrowserState?>(initial)
         val interactive = mutableStateOf(true)
         val pageVisible = mutableStateOf(true)
         val exitVisible = mutableStateOf(false)
-        val reports = File("build/reports/browser-startup-native").apply { mkdirs() }
+        val reportName = if (swingFallback) "browser-fallback-native" else "browser-startup-native"
+        val reports = File("build/reports/$reportName").apply { mkdirs() }
         val placeholder = 0x1b2638
         val gameBackground = 0x982943
         val robot = Robot().apply { autoDelay = 30 }
         lateinit var panel: Component
         var frame: JFrame? = null
-        var transparentMenu: ComposeDialog? = null
+        var transparentMenu: JDialog? = null
+        var launcherOverlay: DesktopLauncherOverlay? = null
 
         fun screenshot(): BufferedImage {
             val viewport = onEdt {
@@ -169,10 +188,16 @@ class BrowserStartupNativeTest {
             }
         }
 
-        suspend fun awaitColor(stage: String, color: Int, rejectWhite: Boolean = false, ready: () -> Boolean = { true }) {
+        suspend fun awaitColor(
+            stage: String,
+            color: Int,
+            rejectWhite: Boolean = false,
+            timeoutMillis: Long = 20_000,
+            ready: () -> Boolean = { true },
+        ) {
             var last: BufferedImage? = null
             try {
-                awaitCondition(stage) {
+                awaitCondition(stage, timeoutMillis) {
                     val image = screenshot().also { last = it }
                     if (rejectWhite && matches(image, 0xffffff)) {
                         save("$stage-white-flash", image)
@@ -235,7 +260,21 @@ class BrowserStartupNativeTest {
                     isVisible = true
                     toFront()
                 }.also { owner ->
-                    if (System.getProperty("os.name").startsWith("Windows")) {
+                    if (swingFallback) {
+                        val displayHost = JPanel().apply { background = java.awt.Color(gameBackground) }
+                        owner.contentPane = displayHost
+                        owner.validate()
+                        val menu = DesktopLauncherOverlay.createMenuPanel(liveBackground = true).apply { isOpaque = false }
+                        launcherOverlay = DesktopLauncherOverlay(
+                            menu, displayHost, owner, nativeContent = content,
+                            nativeWindowFactory = { error("Simulated native menu initialization failure") },
+                            swingContent = content,
+                        ).also { it.showMenu() }
+                        assertFalse(checkNotNull(launcherOverlay).isNativeRendering)
+                        transparentMenu = SwingUtilities.getWindowAncestor(menu) as JDialog
+                        assertFalse(checkNotNull(transparentMenu).isOpaque)
+                        panel = menu
+                    } else if (windows) {
                         transparentMenu = ComposeDialog(owner, Dialog.ModalityType.MODELESS, owner.graphicsConfiguration).apply {
                             isUndecorated = true
                             isTransparent = true
@@ -254,33 +293,37 @@ class BrowserStartupNativeTest {
                 }
             }
             runBlocking {
-                awaitColor("cold-start", placeholder)
-                awaitCondition("cold Chromium request", 60_000) {
-                    onEdt { check(initial.error == null) { initial.error.orEmpty() } }
-                    bootstrapRequested.isDone
+                if (!swingFallback) {
+                    awaitColor("cold-start", placeholder)
+                    awaitCondition("cold Chromium request", 60_000) {
+                        onEdt { check(initial.error == null) { initial.error.orEmpty() } }
+                        bootstrapRequested.isDone
+                    }
+                    assertPlaceholder("waiting-for-first-response")
+
+                    releaseBootstrap.countDown()
+                    awaitCondition("white bootstrap document completed") {
+                        onEdt { !initial.isLoading && initial.url == "$base/sso/client" } && bootstrapLoaded.isDone
+                    }
+                    assertTrue(onEdt { initial.clientAuthenticating })
+                    assertPlaceholder("loaded-white-bootstrap")
+
+                    // 退出动画中的页面仍留在组合内，但原生遮罩必须随交互权立即撤销。
+                    onEdt { interactive.value = false }
+                    awaitColor("inactive-bootstrap-without-native-mask", 0xffffff)
+                    assertTrue(onEdt { initial.clientAuthenticating && !initial.isLoading })
+                    onEdt { interactive.value = true }
+                    awaitColor("reactivated-bootstrap-mask", placeholder)
+                    assertPlaceholder("reactivated-bootstrap-mask")
+
+                    onEdt { initial.submitClientLogin("$base/sso/client", null) }
                 }
-                assertPlaceholder("waiting-for-first-response")
-
-                releaseBootstrap.countDown()
-                awaitCondition("white bootstrap document completed") {
-                    onEdt { !initial.isLoading && initial.url == "$base/sso/client" } && bootstrapLoaded.isDone
-                }
-                assertTrue(onEdt { initial.clientAuthenticating })
-                assertPlaceholder("loaded-white-bootstrap")
-
-                // 退出动画中的页面仍留在组合内，但原生遮罩必须随交互权立即撤销。
-                onEdt { interactive.value = false }
-                awaitColor("inactive-bootstrap-without-native-mask", 0xffffff)
-                assertTrue(onEdt { initial.clientAuthenticating && !initial.isLoading })
-                onEdt { interactive.value = true }
-                awaitColor("reactivated-bootstrap-mask", placeholder)
-                assertPlaceholder("reactivated-bootstrap-mask")
-
-                onEdt { initial.submitClientLogin("$base/sso/client", null) }
-                awaitColor("forum-home", 0x249464, rejectWhite = true) {
+                val homeReady = {
                     onEdt { !initial.isLoading && !initial.clientAuthenticating && initial.error == null && initial.url == "$base/home" } &&
                         homeLoaded.isDone
                 }
+                val homeStage = if (swingFallback) "fallback-home-before-click" else "forum-home"
+                awaitColor(homeStage, 0x249464, rejectWhite = true, timeoutMillis = 60_000, ready = homeReady)
                 val clickAt = onEdt {
                     panel.locationOnScreen.apply { translate(panel.width / 2, panel.height / 2) }
                 }
@@ -291,6 +334,7 @@ class BrowserStartupNativeTest {
                 awaitColor("interactive-home", 0x3158be)
 
                 transparentMenu?.let { menu ->
+                    assertTrue(onEdt { menu.ownedWindows.any { it.isShowing && it.isOpaque && it.bounds == menu.bounds } })
                     onEdt { pageVisible.value = false }
                     awaitColor("browser-host-hidden", gameBackground)
                     assertTrue(onEdt { initial.controller != null })
@@ -300,12 +344,21 @@ class BrowserStartupNativeTest {
                             grow(30, 20)
                         }
                         frame?.bounds = resized
-                        menu.bounds = resized
+                        if (launcherOverlay == null) menu.bounds = resized
                         pageVisible.value = true
                     }
                     awaitColor("resized-browser-host", 0x3158be) {
                         onEdt { menu.ownedWindows.any { it.isShowing && it.bounds == menu.bounds } }
                     }
+                }
+
+                if (swingFallback) {
+                    onEdt { selected.value = null }
+                    awaitCondition("fallback browser disposal") {
+                        onEdt { initial.controller == null && transparentMenu?.ownedWindows.orEmpty().none { it.isShowing } }
+                    }
+                    awaitColor("closed-browser-host", placeholder)
+                    return@runBlocking
                 }
 
                 onEdt { initial.controller!!.loadUrl("$base/next") }
@@ -367,7 +420,11 @@ class BrowserStartupNativeTest {
             releaseBootstrap.countDown()
             releaseNext.countDown()
             releaseRecovery.countDown()
-            onEdt { selected.value = null; transparentMenu?.dispose(); frame?.dispose() }
+            onEdt {
+                selected.value = null
+                launcherOverlay?.dispose() ?: transparentMenu?.dispose()
+                frame?.dispose()
+            }
             if (CefApp.getState() == CefApp.CefAppState.INITIALIZED) CefApp.getInstance().dispose()
             server.stop(0)
             executor.shutdownNow()

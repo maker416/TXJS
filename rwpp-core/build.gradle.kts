@@ -92,8 +92,8 @@ kotlin {
 
         val desktopTest by getting {
             dependencies {
-                // 原生浏览器首屏测试复用桌面入口的 WINDOW 浮层兼容处理。
-                runtimeOnly(project(":rwpp-desktop"))
+                // 原生浏览器测试使用桌面入口的菜单窗口和 WINDOW 浮层兼容处理。
+                implementation(project(":rwpp-desktop"))
                 implementation(compose.desktop.currentOs)
                 implementation(compose.desktop.uiTestJUnit4)
                 implementation(kotlin("test"))

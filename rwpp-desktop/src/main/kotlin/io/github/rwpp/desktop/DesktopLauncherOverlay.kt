@@ -46,7 +46,7 @@ import javax.swing.Timer
  * 此处不复制游戏帧，也不搬动 Canvas，进出对局和全屏切换均保留 GL 上下文。
  */
 class DesktopLauncherOverlay(
-    private val menuPanel: Component,
+    private val menuPanel: ComposePanel,
     private val displayHost: JComponent,
     private val window: Window,
     private val opaque: Boolean = false,
@@ -55,9 +55,11 @@ class DesktopLauncherOverlay(
     private val nativeWindowFactory: (Window) -> ComposeDialog = { owner ->
         ComposeDialog(owner, Dialog.ModalityType.MODELESS, owner.graphicsConfiguration)
     },
+    private val swingContent: (@Composable () -> Unit)? = null,
     private val onVisibilityChanged: (Boolean) -> Unit = {},
 ) {
     private val log = LoggerFactory.getLogger(DesktopLauncherOverlay::class.java)
+    private val isWindows = System.getProperty("os.name").startsWith("Windows", ignoreCase = true)
     private var overlay = createSwingOverlay()
     private var nativeLayer: SkiaLayer? = null
     private var nativeAttempted = false
@@ -73,6 +75,12 @@ class DesktopLauncherOverlay(
         (contentPane as JComponent).isOpaque = opaque
         contentPane.layout = BorderLayout()
         contentPane.add(menuPanel, BorderLayout.CENTER)
+        swingContent?.let { content ->
+            val browserOwner = takeIf { isWindows && !opaque }
+            menuPanel.setContent {
+                CompositionLocalProvider(LocalDesktopBrowserPageOwner provides browserOwner, content = content)
+            }
+        }
     }
     private var menuRequested = initiallyVisible
     private var updatePending = false
@@ -284,7 +292,7 @@ class DesktopLauncherOverlay(
     private fun prepareNativeMenu(bounds: Rectangle) {
         if (nativeAttempted || opaque || nativeContent == null) return
         nativeAttempted = true
-        if (!System.getProperty("os.name").startsWith("Windows", ignoreCase = true)) return
+        if (!isWindows) return
         var candidate: ComposeDialog? = null
         try {
             val dialog = nativeWindowFactory(window)

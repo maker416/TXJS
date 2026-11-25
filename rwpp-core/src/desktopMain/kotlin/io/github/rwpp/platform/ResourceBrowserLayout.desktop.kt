@@ -33,7 +33,7 @@ import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
 import javax.swing.JDialog
 
-val LocalDesktopBrowserPageOwner = staticCompositionLocalOf<ComposeDialog?> { null }
+val LocalDesktopBrowserPageOwner = staticCompositionLocalOf<JDialog?> { null }
 
 @Composable
 actual fun ResourceBrowserLayout(
@@ -52,7 +52,7 @@ actual fun ResourceBrowserLayout(
     }
 }
 
-/** Windows 的透明 Direct3D 菜单无法显示 heavyweight Chromium 子窗口。 */
+/** Windows 的透明菜单为 heavyweight Chromium 提供独立的不透明窗口。 */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal actual fun BrowserPageWindow(visible: Boolean, content: @Composable () -> Unit) {

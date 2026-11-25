@@ -474,7 +474,7 @@ fun swingApplication() = SwingUtilities.invokeLater {
             }
         }
     }
-    panel.setContent(menuContent)
+    if (!useMenuOverlay) panel.setContent(menuContent)
 
     if (requireReloadingLib) {
         window.defaultCloseOperation = JFrame.EXIT_ON_CLOSE
@@ -546,6 +546,7 @@ fun swingApplication() = SwingUtilities.invokeLater {
         launcherOverlay = DesktopLauncherOverlay(
             panel, displayHost, window, initiallyVisible = false,
             nativeContent = menuContent.takeUnless { startupSettings.renderingBackend.equals("Software", ignoreCase = true) },
+            swingContent = menuContent,
         ) { visible ->
             DesktopMenuBackgroundEngine.request(menuBackgroundEnabled && visible)
         }
