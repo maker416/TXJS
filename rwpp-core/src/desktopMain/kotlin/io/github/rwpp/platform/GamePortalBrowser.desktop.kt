@@ -27,13 +27,26 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import io.github.rwpp.widget.LocalDialogInteractive
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.future.await
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import org.cef.CefClient
 import org.cef.browser.CefBrowser
 import org.cef.browser.CefFrame
@@ -54,19 +67,22 @@ import org.cef.handler.CefMessageRouterHandlerAdapter
 import org.cef.handler.CefRequestContextHandlerAdapter
 import org.cef.handler.CefRequestHandlerAdapter
 import org.cef.network.CefRequest
+import org.slf4j.LoggerFactory
 import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Desktop
 import java.net.URI
 import java.util.Vector
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import javax.swing.JPanel
 import javax.swing.SwingUtilities
 
 /** 原生宿主可替换系统浏览器动作；网页不能访问或设置此回调。 */
 internal val LocalGamePortalDesktopExternalNavigation = staticCompositionLocalOf<((String) -> Unit)?> { null }
+
+/** Called before the launcher stops its EDT and halts the process. */
+suspend fun closeDesktopGamePortalForExit() = DesktopGamePortalBrowser.closeForExit()
 
 @Composable
 internal fun GamePortalEmbeddedBrowser(state: EmbeddedBrowserState, modifier: Modifier) {
@@ -87,13 +103,14 @@ internal fun GamePortalEmbeddedBrowser(state: EmbeddedBrowserState, modifier: Mo
     }
 }
 
-/** 每个入口拥有不共享的内存 RequestContext；关闭后不写入论坛缓存或 Cookie 库。 */
 private class DesktopGamePortalBrowser(private val state: EmbeddedBrowserState, private val color: Color, private val externalNavigation: ((String) -> Unit)?) : EmbeddedBrowserController {
     private val binding = requireNotNull(state.gamePortalBridge)
     private val dispatcher = GamePortalBrowserDispatcher(binding)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val pending = ConcurrentHashMap<Long, Job>()
-    private val initializing = AtomicBoolean(false)
+    private val blankLoaded = CompletableDeferred<CefBrowser>()
+    private var lifetime: Job? = null
+    @Volatile private var portalStarted = false
     private val navigation = AtomicLong(0)
     @Volatile private var disposed = false
     @Volatile private var documentReady = false
@@ -108,28 +125,80 @@ private class DesktopGamePortalBrowser(private val state: EmbeddedBrowserState, 
     init { require(gamePortalOrigin(state.initialUrl) == gamePortalOrigin(binding.origin)) }
     fun createPanel(): JPanel = JPanel(BorderLayout()).also { it.background = color; panel = it; initialize() }
     private fun initialize() {
-        if (disposed || !initializing.compareAndSet(false, true)) return
-        Thread({
+        if (disposed || lifetime != null) return
+        lifetime = CoroutineScope(Dispatchers.Main.immediate).launch {
             try {
-                val app = DesktopBrowserRuntime.getApplication()
-                publish {
-                    if (!binding.isActive()) return@publish
-                    val cef = app.createClient()
-                    client = cef
-                    // JCEF 该版本的 createContext 使用空 CefRequestContextSettings，cache_path 为空，原生为独立内存存储。
-                    val isolated = CefRequestContext.createContext(object : CefRequestContextHandlerAdapter() {})
-                    check(!isolated.isGlobal) { "Game portal context must be isolated" }
-                    context = isolated
-                    attachHandlers(cef)
-                    val created = cef.createBrowser(state.initialUrl, false, false, isolated)
-                    browser = created
-                    created.uiComponent.background = color
-                    panel?.add(created.uiComponent, BorderLayout.CENTER)
-                    panel?.revalidate(); panel?.repaint()
-                    created.createImmediately()
+                // A reopened browser must wait for the previous browser's final checkpoint.
+                portalLifetime.withLock {
+                    if (shuttingDown) return@withLock
+                    activePortal = this@DesktopGamePortalBrowser
+                    var cookies: DesktopGamePortalCookies? = null
+                    var restored = false
+                    try {
+                        val app = withContext(Dispatchers.IO) { DesktopBrowserRuntime.getApplication() }
+                        if (!binding.isActive()) return@withLock
+                        cookies = binding.storageKey?.let(::DesktopGamePortalCookies)
+                        val cef = app.createClient()
+                        client = cef
+                        val isolated = CefRequestContext.createContext(object : CefRequestContextHandlerAdapter() {})
+                        check(!isolated.isGlobal) { "Game portal context must be isolated" }
+                        context = isolated
+                        attachHandlers(cef)
+                        val page = cef.createBrowser("about:blank", false, false, isolated)
+                        browser = page
+                        page.uiComponent.background = color
+                        panel?.add(page.uiComponent, BorderLayout.CENTER)
+                        panel?.revalidate(); panel?.repaint()
+                        page.createImmediately()
+                        val tools = withTimeout(15_000) { requireNotNull(blankLoaded.await().devToolsClient) }
+                        restored = cookies != null && runCookieOperation { cookies.restore(tools) }
+                        if (!binding.isActive()) return@withLock
+                        portalStarted = true
+                        val expression = "location.replace(${JsonPrimitive(state.initialUrl)})"
+                        withTimeout(5_000) {
+                            tools.executeDevToolsMethod("Runtime.evaluate", JsonObject(mapOf("expression" to JsonPrimitive(expression))).toString()).await()
+                        }
+                        if (restored && cookies != null) {
+                            while (true) {
+                                runCookieOperation { cookies.checkpoint(tools) }
+                                delay(2_000)
+                            }
+                        }
+                        awaitCancellation()
+                    } finally {
+                        withContext(NonCancellable) {
+                            try {
+                                if (portalStarted && restored && cookies != null) {
+                                    browser?.devToolsClient?.let { tools -> runCookieOperation { cookies.checkpoint(tools) } }
+                                }
+                            } finally {
+                                try { closeNative() } finally { activePortal = null }
+                            }
+                        }
+                    }
                 }
-            } catch (_: Exception) { publish { state.error = "无法打开网游网页，请重试"; state.isLoading = false } }
-        }, "game-portal-browser-init").apply { isDaemon = true; start() }
+            } catch (_: TimeoutCancellationException) {
+                if (!disposed) { state.error = "无法打开网游网页，请重试"; state.isLoading = false }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                logger.warn("Could not open the game portal browser ({})", error.javaClass.simpleName)
+                if (!disposed) { state.error = "无法打开网游网页，请重试"; state.isLoading = false }
+            }
+        }
+    }
+
+    private suspend fun runCookieOperation(operation: suspend () -> Unit): Boolean = try {
+        operation()
+        true
+    } catch (_: TimeoutCancellationException) {
+        logger.warn("Timed out while accessing game portal cookies")
+        false
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        logger.warn("Could not access game portal cookies ({})", error.javaClass.simpleName)
+        false
     }
 
     private fun attachHandlers(cef: CefClient) {
@@ -159,6 +228,7 @@ private class DesktopGamePortalBrowser(private val state: EmbeddedBrowserState, 
             override fun onBeforeBrowse(browser: CefBrowser, frame: CefFrame, request: CefRequest, userGesture: Boolean, isRedirect: Boolean): Boolean {
                 if (!frame.isMain) return false
                 if (disposed || !binding.isActive()) return true
+                if (!portalStarted) return request.url != "about:blank"
                 if (gamePortalOrigin(request.url) != gamePortalOrigin(binding.origin)) { openExternal(request.url); return true }
                 documentReady = false
                 navigation.incrementAndGet()
@@ -182,7 +252,7 @@ private class DesktopGamePortalBrowser(private val state: EmbeddedBrowserState, 
         })
         cef.addLoadHandler(object : CefLoadHandlerAdapter() {
             override fun onLoadStart(browser: CefBrowser, frame: CefFrame, transitionType: CefRequest.TransitionType) {
-                if (!frame.isMain) return
+                if (!frame.isMain || frame.url == "about:blank") return
                 documentReady = false
                 navigation.incrementAndGet()
                 pending.values.forEach(Job::cancel); pending.clear()
@@ -190,10 +260,15 @@ private class DesktopGamePortalBrowser(private val state: EmbeddedBrowserState, 
                 publish { dispatcher.beginDocument(nextURL); contentShown = false; state.pageStarted(); state.isLoading = true; state.error = null }
             }
             override fun onLoadingStateChange(browser: CefBrowser, isLoading: Boolean, canGoBack: Boolean, canGoForward: Boolean) = publish {
+                if (!portalStarted || browser.url == "about:blank") return@publish
                 state.isLoading = isLoading; state.canGoBack = canGoBack; state.canGoForward = canGoForward; state.progress = if (isLoading) null else 1f
             }
             override fun onLoadEnd(browser: CefBrowser, frame: CefFrame, httpStatusCode: Int) {
                 if (!frame.isMain || disposed) return
+                if (frame.url == "about:blank") {
+                    blankLoaded.complete(browser)
+                    return
+                }
                 if (httpStatusCode !in 200..299) {
                     publish { state.error = "网游网页加载失败"; state.isLoading = false }; return
                 }
@@ -263,9 +338,30 @@ private class DesktopGamePortalBrowser(private val state: EmbeddedBrowserState, 
     fun dispose() {
         if (disposed) return
         disposed = true; dispatcher.revoke(); documentReady = false; pending.values.forEach(Job::cancel); pending.clear(); scope.cancel()
+        lifetime?.cancel()
+        panel?.removeAll(); panel = null
+    }
+
+    private fun closeNative() {
         router?.let { client?.removeMessageRouter(it); it.dispose() }; router = null
         browser?.close(true); client?.dispose(); context?.dispose()
-        browser = null; client = null; context = null; panel?.removeAll(); panel = null
+        browser = null; client = null; context = null
+    }
+
+    companion object {
+        private val portalLifetime = Mutex()
+        private val logger = LoggerFactory.getLogger(DesktopGamePortalBrowser::class.java)
+        private var activePortal: DesktopGamePortalBrowser? = null
+        private var shuttingDown = false
+
+        suspend fun closeForExit() = withContext(Dispatchers.Main.immediate) {
+            shuttingDown = true
+            activePortal?.let { portal ->
+                portal.dispose()
+                withTimeoutOrNull(4_000) { portal.lifetime?.join() }
+            }
+            Unit
+        }
     }
 }
 

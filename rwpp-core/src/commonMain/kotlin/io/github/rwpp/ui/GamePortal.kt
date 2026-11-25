@@ -42,6 +42,7 @@ import io.github.rwpp.net.localized
 import io.github.rwpp.net.games.*
 import io.github.rwpp.platform.BackHandler
 import io.github.rwpp.platform.EmbeddedBrowserState
+import io.github.rwpp.platform.gamePortalStorageKey
 import io.github.rwpp.theme.OnlineGameThemeController
 import io.github.rwpp.widget.AnimatedAlertDialog
 import io.github.rwpp.widget.UiCircularProgressIndicator
@@ -67,7 +68,8 @@ internal suspend fun verifyGameTestAccess(appId: String, password: String): Game
 @Composable
 internal fun GamePortalView(route: LauncherPage.GamePortal, onExit: () -> Unit, onOpenRoom: () -> Unit) {
     val appId = route.appId
-    val session = remember(route) { AccountSession.sessionSnapshotOrNull() }
+    val identity = remember(route) { AccountSession.playtimeIdentityOrNull() }
+    val session = identity?.first
     val platformUrl = resolveOpenPlatformUrl()
     val prefs = koinInject<AccountPreferences>()
     val appKey = resolveAccountAppKey(prefs.appKey)
@@ -97,7 +99,7 @@ internal fun GamePortalView(route: LauncherPage.GamePortal, onExit: () -> Unit, 
         catch (_: Exception) { failure = "gamePortal.unavailable" }
     }
     val approved = gameInfo
-    if (approved == null || session == null) {
+    if (approved == null || identity == null) {
         BackHandler(active, onExit)
         Column(Modifier.fillMaxSize().padding(24.dp).testTag("game-portal-unavailable"),
             verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
@@ -112,7 +114,7 @@ internal fun GamePortalView(route: LauncherPage.GamePortal, onExit: () -> Unit, 
     val config = koinInject<ConfigIO>()
     val multiplayer = koinInject<MultiplayerPreferences>()
     PortalExpansionEntry(approved, platformUrl, multiplayer, { config.saveConfig(multiplayer) }, active, onExit) {
-        GamePortalHomepage(approved, platformUrl, route, session, config, client, onExit, onOpenRoom, onRefresh = {
+        GamePortalHomepage(approved, platformUrl, route, identity.first, identity.second, config, client, onExit, onOpenRoom, onRefresh = {
             gameInfo = null
             retry++
         })
@@ -154,6 +156,7 @@ private fun GamePortalHomepage(
     platformUrl: String,
     route: LauncherPage.GamePortal,
     session: AccountSessionSnapshot,
+    accountId: Long,
     config: ConfigIO,
     client: GamePortalClient,
     onExit: () -> Unit,
@@ -166,6 +169,7 @@ private fun GamePortalHomepage(
     val prefs = koinInject<AccountPreferences>()
     val scope = rememberCoroutineScope()
     val appKey = resolveAccountAppKey(prefs.appKey)
+    val accountApi = resolveAccountApiUrl(prefs.apiUrl)
     val expansionKey = remember(approved) { PortalExpansionKey.from(approved) }
 
     var expansion by remember(approved, session, platformUrl, appKey) {
@@ -176,7 +180,7 @@ private fun GamePortalHomepage(
     val refresh = remember(client, route, session) {
         suspend { client.game(session.token, appId, route.testAccess) }
     }
-    val controller = remember(approved, session, route, client) {
+    val controller = remember(approved, session, route, client, accountApi, appKey) {
         GamePortalController(
             approved = approved,
             currentSession = { launcherPage == route && AccountSession.isCurrentSession(session) &&
@@ -196,6 +200,8 @@ private fun GamePortalHomepage(
             cancelPrepared = { OnlineGameThemeController.cancelPrepared(it) },
             cancelNative = { ModSyncController.cancelJoinEntry(); game.cancelJoinServer() },
             scope = scope,
+            storageKey = gamePortalStorageKey(platformUrl, accountApi, appKey, accountId, appId,
+                requireNotNull(onlineGamePortalOrigin(approved.portalUrl))),
             expansionJoinBlock = { expansion?.joinRejection() },
             preloadedExpansion = { (expansion as? PortalExpansionState.Ready)?.handle },
             onExpansionJoinBlocked = { code ->

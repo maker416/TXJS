@@ -10,6 +10,7 @@ package io.github.rwpp.platform
 import io.github.rwpp.net.games.GamePortalException
 import io.github.rwpp.net.games.onlineGamePortalOrigin
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -17,12 +18,14 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
+import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicLong
 
 /** 业务层持有账号快照；浏览器层仅传结构化请求，不接触 UAS Token 或开发者 Secret。 */
 interface GamePortalBridge {
     val origin: String
     val generation: String
+    val storageKey: String? get() = null
     fun isActive(): Boolean
     fun onDocumentChanged() = Unit
     suspend fun request(method: String, params: JsonObject): JsonObject
@@ -32,6 +35,11 @@ class GamePortalBridgeException(val code: String, override val message: String) 
 
 /** 网页和客户端目录使用同一套来源规则，协议、主机和端口都必须匹配。 */
 internal fun gamePortalOrigin(value: String): String? = onlineGamePortalOrigin(value)
+
+internal fun gamePortalStorageKey(platform: String, accountApi: String, appKey: String, accountId: Long, gameId: String, origin: String): String {
+    val identity = Json.encodeToString(listOf(platform, accountApi, appKey, accountId.toString(), gameId, origin))
+    return MessageDigest.getInstance("SHA-256").digest(identity.encodeToByteArray()).toHexString()
+}
 
 /** 每次真实主文档导航作废旧请求；SPA 的 fragment/history 不额外建立授权文档。 */
 internal class GamePortalBrowserDispatcher(private val binding: GamePortalBridge) {

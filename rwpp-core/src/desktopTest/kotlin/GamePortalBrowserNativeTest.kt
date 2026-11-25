@@ -32,6 +32,7 @@ import org.junit.Assume.assumeTrue
 import java.awt.GraphicsEnvironment
 import java.io.File
 import java.net.InetSocketAddress
+import java.util.UUID
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import javax.swing.JFrame
@@ -40,7 +41,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-/** Real CEF proof: same-origin portals cannot inherit forum storage or an earlier portal's cookies/DOM/IndexedDB. */
+/** Real CEF proof of cookie persistence and isolation, plus the main-frame bridge contract. */
 class GamePortalBrowserNativeTest {
     @Test fun isolatedContextsAndMainFrameBridgePreserveTheNormalBrowser() {
         assumeTrue(System.getenv("RWJS_BROWSER_NATIVE_TEST") == "1")
@@ -69,7 +70,8 @@ class GamePortalBrowserNativeTest {
                 read.onsuccess=()=>{const before=read.result||null;store.put(marker,'marker');tx.oncomplete=()=>{db.close();resolve(before);};};};
             });}
             async function report(marker,extra){const cookies=document.cookie,local=localStorage.getItem('marker'),indexed=await storageProbe(marker);
-              document.cookie='marker='+marker+';path=/;SameSite=Lax';localStorage.setItem('marker',marker);
+              document.cookie='marker='+marker+';path=/;SameSite=Lax;Max-Age=3600';localStorage.setItem('marker',marker);
+              document.cookie='sessionOnly='+marker+';path=/';
               await fetch('/probe',{method:'POST',body:JSON.stringify({marker,cookies,local,indexed,...extra})});}
         """.trimIndent()
         server.createContext("/probe") { exchange ->
@@ -82,6 +84,13 @@ class GamePortalBrowserNativeTest {
         }
         server.createContext("/portal") { exchange ->
             val marker = exchange.requestURI.query?.substringAfter("stage=") ?: "portal"
+            val requestCookies = exchange.requestHeaders.getFirst("Cookie").orEmpty()
+            if (marker == "portal-first") {
+                exchange.responseHeaders.add("Set-Cookie", "portalLogin=fixture; Path=/; Max-Age=3600; HttpOnly; SameSite=Lax")
+            }
+            if (marker == "portal-logout") {
+                exchange.responseHeaders.add("Set-Cookie", "portalLogin=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")
+            }
             html(exchange, """<!doctype html><html><body style="background:#245f87"><script>
                 $storageScript
                 const diagnostic=value=>fetch('/probe',{method:'POST',body:JSON.stringify({marker:'diagnostic',stage:'$marker',...value})});
@@ -90,7 +99,7 @@ class GamePortalBrowserNativeTest {
                 diagnostic({loaded:true});
                 setTimeout(()=>diagnostic({bridge:typeof window.rwGame,query:typeof window.rwGameQuery}),2000);
                 async function start(){const player=await rwGame.getPlayer(),servers=await rwGame.getServers();
-                  const auth=await rwGame.authorize({nonce:'a'.repeat(64)});await report('$marker',{bridge:typeof rwGame,player,servers,auth});
+                  const auth=await rwGame.authorize({nonce:'a'.repeat(64)});await report('$marker',{bridge:typeof rwGame,player,servers,auth,requestCookies:${JsonPrimitive(requestCookies)}});
                   const iframe=document.createElement('iframe');iframe.src='/frame';document.body.appendChild(iframe);
                   const popup=window.open('about:blank','portal-bridge-test');
                   fetch('/probe',{method:'POST',body:JSON.stringify({marker:'popup',bridge:popup?typeof popup.rwGame:'blocked',closed:popup?popup.closed:true})});
@@ -112,9 +121,11 @@ class GamePortalBrowserNativeTest {
         var frame: JFrame? = null
         val evidence = mutableListOf<JsonObject>()
         val unmatched = mutableListOf<JsonObject>()
-        fun binding(generation: String) = object : GamePortalBridge {
+        val platform = "https://platform.example/${UUID.randomUUID()}"
+        fun binding(generation: String, account: Long, game: String) = object : GamePortalBridge {
             override val origin = base
             override val generation = generation
+            override val storageKey = gamePortalStorageKey(platform, "https://accounts.example", "rwjs", account, game, base)
             override fun isActive() = true
             override suspend fun request(method: String, params: JsonObject): JsonObject = when (method) {
                 "getPlayer" -> buildJsonObject { put("account_id", "123456789012345678"); put("nickname", "测试玩家") }
@@ -148,10 +159,28 @@ class GamePortalBrowserNativeTest {
                 runBlocking { withTimeout(15_000) { while (onEdt { previous?.controller != null }) delay(25) } }
                 onEdt { selected.value = next }
             }
-            for (stage in listOf("portal-first", "portal-second")) {
-                replace(EmbeddedBrowserState("$base/portal?stage=$stage", gamePortalBridge = binding(stage)))
+            val visits = listOf(
+                Triple("portal-first", 1L, "game-a"),
+                Triple("portal-reopen", 1L, "game-a"),
+                Triple("portal-other-account", 2L, "game-a"),
+                Triple("portal-other-game", 1L, "game-b"),
+                Triple("portal-logout", 1L, "game-a"),
+                Triple("portal-after-logout", 1L, "game-a"),
+            )
+            for ((stage, account, game) in visits) {
+                replace(EmbeddedBrowserState("$base/portal?stage=$stage", gamePortalBridge = binding(stage, account, game)))
                 val found = probe(stage)
-                assertEquals("", found["cookies"]?.jsonPrimitive?.content)
+                val before = when (stage) {
+                    "portal-reopen" -> "portal-first"
+                    "portal-logout" -> "portal-reopen"
+                    "portal-after-logout" -> "portal-logout"
+                    else -> null
+                }
+                val visible = found.getValue("cookies").jsonPrimitive.content
+                val request = found.getValue("requestCookies").jsonPrimitive.content
+                assertEquals(before?.let { "marker=$it" }.orEmpty(), visible)
+                assertEquals(stage in setOf("portal-reopen", "portal-logout"), request.contains("portalLogin=fixture"))
+                assertTrue(!request.contains("sessionOnly="))
                 assertEquals(JsonPrimitive(null as String?), found["local"])
                 assertEquals(JsonPrimitive(null as String?), found["indexed"])
                 assertEquals("123456789012345678", (found["player"] as JsonObject)["accountId"]?.jsonPrimitive?.content)
@@ -164,6 +193,7 @@ class GamePortalBrowserNativeTest {
                 val retained = probe("origin-retained")
                 assertEquals(base, retained["origin"]?.jsonPrimitive?.content)
                 assertEquals("object", retained["bridge"]?.jsonPrimitive?.content)
+                assertEquals(false, onEdt { selected.value?.canGoBack })
             }
             replace(EmbeddedBrowserState("$base/normal?stage=normal-return"))
             val normal = probe("normal-return")

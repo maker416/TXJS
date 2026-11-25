@@ -52,6 +52,7 @@ internal class GamePortalController(
     private val cancelPrepared: suspend (Long) -> Unit,
     private val cancelNative: () -> Unit,
     private val scope: CoroutineScope,
+    override val storageKey: String? = null,
     private val expansionJoinBlock: () -> String? = { null },
     private val preloadedExpansion: () -> PortalExpansionHandle? = { null },
     private val onExpansionJoinBlocked: (String) -> Unit = {},

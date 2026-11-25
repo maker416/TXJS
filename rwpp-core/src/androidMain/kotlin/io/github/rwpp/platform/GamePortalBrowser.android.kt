@@ -92,8 +92,9 @@ private class AndroidGamePortalBrowser(private val context: Context, private val
     private val binding = requireNotNull(state.gamePortalBridge)
     private val dispatcher = GamePortalBrowserDispatcher(binding)
     private val runtime = BrowserGeckoRuntime.get(context)
-    private val contextID = "game-portal-" + UUID.randomUUID()
-    val session = GeckoSession(GeckoSessionSettings.Builder().contextId(contextID).usePrivateMode(true).build())
+    private val persistent = binding.storageKey != null
+    private val contextID = "game-portal-" + (binding.storageKey ?: UUID.randomUUID().toString())
+    val session = GeckoSession(GeckoSessionSettings.Builder().contextId(contextID).usePrivateMode(!persistent).build())
     val view = GeckoView(context).apply { setViewBackend(GeckoView.BACKEND_TEXTURE_VIEW); setSession(this@AndroidGamePortalBrowser.session) }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val requests = mutableSetOf<Job>()
@@ -106,7 +107,6 @@ private class AndroidGamePortalBrowser(private val context: Context, private val
     init {
         require(gamePortalOrigin(state.initialUrl) == gamePortalOrigin(binding.origin))
         dispatcher.beginDocument(state.initialUrl)
-        runtime.storageController.clearDataForSessionContext(contextID)
         session.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onLoadRequest(session: GeckoSession, request: GeckoSession.NavigationDelegate.LoadRequest): GeckoResult<AllowOrDeny>? {
                 if (disposed || !binding.isActive()) return GeckoResult.fromValue(AllowOrDeny.DENY)
@@ -223,6 +223,6 @@ private class AndroidGamePortalBrowser(private val context: Context, private val
         disposed = true; dispatcher.revoke(); clearDocument(); scope.cancel()
         extension?.let { session.webExtensionController.setMessageDelegate(it, null, "rwppGamePortal") }
         session.stop(); view.releaseSession(); session.close()
-        runtime.storageController.clearDataForSessionContext(contextID)
+        if (!persistent) runtime.storageController.clearDataForSessionContext(contextID)
     }
 }

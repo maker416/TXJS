@@ -27,11 +27,14 @@ import org.junit.runner.RunWith
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.io.File
+import java.util.UUID
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonObject
 import org.mozilla.geckoview.GeckoView
 
 /** Real packaged Gecko/extension integration; no account service or public forum is changed. */
@@ -39,7 +42,17 @@ class GeckoBrowserTestActivity : ComponentActivity() {
     lateinit var browserState: EmbeddedBrowserState
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        browserState = EmbeddedBrowserState(intent.getStringExtra("bootstrap")!!)
+        val url = requireNotNull(intent.getStringExtra("bootstrap"))
+        val binding = intent.getStringExtra("portalStorageKey")?.let { key ->
+            object : GamePortalBridge {
+                override val origin = requireNotNull(gamePortalOrigin(url))
+                override val generation = UUID.randomUUID().toString()
+                override val storageKey = key
+                override fun isActive() = true
+                override suspend fun request(method: String, params: JsonObject) = JsonObject(emptyMap())
+            }
+        }
+        browserState = EmbeddedBrowserState(url, gamePortalBridge = binding)
         setContent { EmbeddedBrowser(browserState, Modifier.fillMaxSize()) }
     }
 }
@@ -69,6 +82,7 @@ class GeckoBrowserIntegrationTest {
         val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         val received = AtomicReference<String?>()
         val cookie = AtomicReference<String?>()
+        val portalCookies = LinkedBlockingQueue<String>()
         val uploadBody = AtomicReference<String?>()
         val uploaded = CountDownLatch(1)
         val ready = CountDownLatch(1)
@@ -92,6 +106,7 @@ class GeckoBrowserIntegrationTest {
                             }
                             if (path.startsWith("/done?ticket=")) received.set(path.substringAfter("ticket="))
                             if (path == "/protected.rwmod") cookie.set(headers["cookie"])
+                            if (path.startsWith("/portal/")) portalCookies.offer(headers["cookie"].orEmpty())
                             if (path == "/ready") ready.countDown()
                             if (path == "/clicked") clicked.countDown()
                             if (path == "/upload") {
@@ -121,7 +136,12 @@ class GeckoBrowserIntegrationTest {
                             it.getOutputStream().apply {
                                 val mime = if (downloadName.endsWith(".png", ignoreCase = true)) "image/png" else "application/octet-stream"
                                 val contentType = if (download) "$mime\r\nContent-Disposition: attachment; filename=$downloadName" else "text/html; charset=utf-8"
-                                write("HTTP/1.1 200 OK\r\nContent-Type: $contentType\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                                val setCookie = when (path) {
+                                    "/portal/login" -> "Set-Cookie: portalLogin=fixture; Max-Age=3600; Path=/; HttpOnly; SameSite=Lax\r\n"
+                                    "/portal/logout" -> "Set-Cookie: portalLogin=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax\r\n"
+                                    else -> ""
+                                }
+                                write("HTTP/1.1 200 OK\r\nContent-Type: $contentType\r\n${setCookie}Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
                                 write(bytes)
                                 flush()
                             }
@@ -163,6 +183,43 @@ class GeckoBrowserIntegrationTest {
     }
     @Test fun packagedExtensionSubmitsGuestNull() { checkHandoff(null) }
     @Test fun browserWorksAfterActivityBackgroundAndResume() { checkHandoff("c".repeat(64), resumeFromBackground = true) }
+
+    @Test fun portalCookiesSurviveReopeningAndStayIsolated() {
+        Fixture().use { fixture ->
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            val platform = "https://platform.example/${UUID.randomUUID()}"
+            fun visit(page: String, account: Long? = 1L): String {
+                val url = "${fixture.base}/portal/$page"
+                val intent = Intent(context, GeckoBrowserTestActivity::class.java).putExtra("bootstrap", url)
+                if (account != null) {
+                    val key = gamePortalStorageKey(platform, "https://accounts.example", "rwjs", account, "game-a", fixture.base)
+                    intent.putExtra("portalStorageKey", key)
+                }
+                return ActivityScenario.launch<GeckoBrowserTestActivity>(intent).use { scenario ->
+                    val cookie = requireNotNull(fixture.portalCookies.poll(30, TimeUnit.SECONDS)) { "No Gecko request for $page" }
+                    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15)
+                    var loading = true
+                    var error: String? = null
+                    while (loading && error == null && System.nanoTime() < deadline) {
+                        scenario.onActivity {
+                            loading = it.browserState.isLoading
+                            error = it.browserState.error
+                        }
+                        if (loading) Thread.sleep(50)
+                    }
+                    assertNull(error)
+                    assertFalse("Gecko did not finish loading $page", loading)
+                    cookie
+                }
+            }
+            assertEquals("", visit("login"))
+            assertTrue(visit("return").contains("portalLogin=fixture"))
+            assertEquals("", visit("different-account", account = 2L))
+            assertEquals("", visit("normal-browser", account = null))
+            assertTrue(visit("logout").contains("portalLogin=fixture"))
+            assertEquals("", visit("after-logout"))
+        }
+    }
 
     @Test fun authenticatedDownloadUsesGeckoResponseStream() = runBlocking {
         checkAuthenticatedDownload("protected.rwmod", "protected.rwmod")

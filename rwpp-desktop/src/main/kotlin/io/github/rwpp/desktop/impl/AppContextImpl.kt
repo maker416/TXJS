@@ -21,6 +21,7 @@ import kotlin.math.roundToInt
 import io.github.rwpp.graphics.GL
 import io.github.rwpp.impl.BaseAppContextImpl
 import io.github.rwpp.logger
+import io.github.rwpp.platform.closeDesktopGamePortalForExit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
@@ -108,6 +109,7 @@ class AppContextImpl : BaseAppContextImpl() {
         exitScope.launch {
             yield()
 
+            closeDesktopGamePortalForExit()
             runCatching {
                 // 初始化失败时仍保存启动器设置，不能再访问已初始化失败的引擎类。
                 if (desktopEngineLoaded) {
