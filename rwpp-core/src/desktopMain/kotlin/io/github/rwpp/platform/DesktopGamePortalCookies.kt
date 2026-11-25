@@ -18,6 +18,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.doubleOrNull
 import org.cef.browser.CefDevToolsClient
 import java.nio.file.Files
@@ -39,7 +40,7 @@ internal class DesktopGamePortalCookies(storageKey: String) {
             Json.decodeFromString<JsonArray>(contents.decodeToString())
         }
         saved = cookies
-        val valid = persistentCookies(cookies)
+        val valid = restorableCookies(cookies)
         if (valid.isNotEmpty()) {
             withTimeout(3_000) {
                 tools.executeDevToolsMethod("Network.setCookies", JsonObject(mapOf("cookies" to valid)).toString()).await()
@@ -50,7 +51,7 @@ internal class DesktopGamePortalCookies(storageKey: String) {
     suspend fun checkpoint(tools: CefDevToolsClient) {
         // Network uses the page's storage partition. Storage.getCookies defaults to the global context.
         val result = withTimeout(3_000) { tools.executeDevToolsMethod("Network.getAllCookies").await() }
-        val cookies = persistentCookies(Json.decodeFromString<JsonObject>(result).getValue("cookies") as JsonArray)
+        val cookies = restorableCookies(Json.decodeFromString<JsonObject>(result).getValue("cookies") as JsonArray)
         if (cookies == saved) return
         withContext(Dispatchers.IO) {
             if (cookies.isEmpty()) {
@@ -72,17 +73,26 @@ internal class DesktopGamePortalCookies(storageKey: String) {
         saved = cookies
     }
 
-    private fun persistentCookies(cookies: JsonArray): JsonArray {
+    private fun restorableCookies(cookies: JsonArray): JsonArray {
         val now = System.currentTimeMillis() / 1000.0
         return JsonArray(cookies.filterIsInstance<JsonObject>()
-            .filter { ((it["expires"] as? JsonPrimitive)?.doubleOrNull ?: -1.0) > now &&
-                it["partitionKeyOpaque"] != JsonPrimitive(true) }
-            .map { cookie -> JsonObject(cookieFields.mapNotNull { key -> cookie[key]?.let { key to it } }.toMap()) }
+            .mapNotNull { cookie ->
+                if (cookie["partitionKeyOpaque"] == JsonPrimitive(true)) return@mapNotNull null
+                val expiration = cookie["expires"]
+                val expires = (expiration as? JsonPrimitive)?.doubleOrNull
+                // Chromium reports -1 for a session cookie. Omit expires when restoring it.
+                val session = expiration == null || expires == -1.0
+                if (!session && (expires == null || !expires.isFinite() || expires <= now)) return@mapNotNull null
+                buildJsonObject {
+                    cookieFields.forEach { key -> cookie[key]?.let { put(key, it) } }
+                    if (!session) put("expires", requireNotNull(expiration))
+                }
+            }
             .sortedBy(JsonObject::toString))
     }
 
     private companion object {
-        val cookieFields = listOf("name", "value", "domain", "path", "secure", "httpOnly", "sameSite", "expires",
+        val cookieFields = listOf("name", "value", "domain", "path", "secure", "httpOnly", "sameSite",
             "priority", "sourceScheme", "sourcePort", "partitionKey")
     }
 }

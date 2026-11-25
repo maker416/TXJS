@@ -71,7 +71,6 @@ class GamePortalBrowserNativeTest {
             });}
             async function report(marker,extra){const cookies=document.cookie,local=localStorage.getItem('marker'),indexed=await storageProbe(marker);
               document.cookie='marker='+marker+';path=/;SameSite=Lax;Max-Age=3600';localStorage.setItem('marker',marker);
-              document.cookie='sessionOnly='+marker+';path=/';
               await fetch('/probe',{method:'POST',body:JSON.stringify({marker,cookies,local,indexed,...extra})});}
         """.trimIndent()
         server.createContext("/probe") { exchange ->
@@ -80,16 +79,19 @@ class GamePortalBrowserNativeTest {
         }
         server.createContext("/normal") { exchange ->
             val marker = exchange.requestURI.query?.substringAfter("stage=") ?: "normal"
-            html(exchange, """<!doctype html><html><body style="background:#245f87"><script>$storageScript report('$marker',{bridge:typeof window.rwGame});</script></body></html>""")
+            val requestCookies = exchange.requestHeaders.getFirst("Cookie").orEmpty()
+            html(exchange, """<!doctype html><html><body style="background:#245f87"><script>$storageScript report('$marker',{bridge:typeof window.rwGame,requestCookies:${JsonPrimitive(requestCookies)}});</script></body></html>""")
         }
         server.createContext("/portal") { exchange ->
             val marker = exchange.requestURI.query?.substringAfter("stage=") ?: "portal"
             val requestCookies = exchange.requestHeaders.getFirst("Cookie").orEmpty()
             if (marker == "portal-first") {
                 exchange.responseHeaders.add("Set-Cookie", "portalLogin=fixture; Path=/; Max-Age=3600; HttpOnly; SameSite=Lax")
+                exchange.responseHeaders.add("Set-Cookie", "portalSession=fixture; Path=/; HttpOnly; SameSite=Lax")
             }
             if (marker == "portal-logout") {
                 exchange.responseHeaders.add("Set-Cookie", "portalLogin=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")
+                exchange.responseHeaders.add("Set-Cookie", "portalSession=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")
             }
             html(exchange, """<!doctype html><html><body style="background:#245f87"><script>
                 $storageScript
@@ -179,8 +181,9 @@ class GamePortalBrowserNativeTest {
                 val visible = found.getValue("cookies").jsonPrimitive.content
                 val request = found.getValue("requestCookies").jsonPrimitive.content
                 assertEquals(before?.let { "marker=$it" }.orEmpty(), visible)
-                assertEquals(stage in setOf("portal-reopen", "portal-logout"), request.contains("portalLogin=fixture"))
-                assertTrue(!request.contains("sessionOnly="))
+                val expectLogin = stage == "portal-reopen" || stage == "portal-logout"
+                assertEquals(expectLogin, request.contains("portalLogin=fixture"), "$stage persistent login")
+                assertEquals(expectLogin, request.contains("portalSession=fixture"), "$stage session login")
                 assertEquals(JsonPrimitive(null as String?), found["local"])
                 assertEquals(JsonPrimitive(null as String?), found["indexed"])
                 assertEquals("123456789012345678", (found["player"] as JsonObject)["accountId"]?.jsonPrimitive?.content)
@@ -198,6 +201,8 @@ class GamePortalBrowserNativeTest {
             replace(EmbeddedBrowserState("$base/normal?stage=normal-return"))
             val normal = probe("normal-return")
             assertTrue(normal["cookies"]?.jsonPrimitive?.content.orEmpty().contains("marker=normal-first"))
+            val normalRequest = normal.getValue("requestCookies").jsonPrimitive.content
+            assertTrue(!normalRequest.contains("portalLogin=") && !normalRequest.contains("portalSession="))
             assertEquals("normal-first", normal["local"]?.jsonPrimitive?.content)
             assertEquals("normal-first", normal["indexed"]?.jsonPrimitive?.content)
             File("build/reports/game-portal/native-isolation.json").apply { parentFile.mkdirs(); writeText(evidence.joinToString(prefix = "[", postfix = "]")) }
