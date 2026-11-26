@@ -25,7 +25,7 @@ actual fun ResourceBrowserLayout(
     content: @Composable () -> Unit,
 ) {
     val activity = LocalContext.current.findBrowserActivity()
-    if (orientation != null && activity != null) {
+    if (orientation != null && activity != null && LocalGamePortalPageVisible.current) {
         DisposableEffect(activity, orientation) {
             val previousOrientation = activity.requestedOrientation
             activity.requestedOrientation = when (orientation) {

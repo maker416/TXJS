@@ -12,9 +12,12 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import io.github.rwpp.net.browser.BrowserModDownload
 import com.eclipsesource.json.Json
+
+internal val LocalGamePortalPageVisible = staticCompositionLocalOf { true }
 
 @Stable
 class EmbeddedBrowserState(val initialUrl: String, private val homeUrl: String = initialUrl, val gamePortalBridge: GamePortalBridge? = null) {

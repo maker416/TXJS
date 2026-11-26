@@ -23,8 +23,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -37,8 +35,6 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
 import io.github.rwpp.i18n.readI18n
 import io.github.rwpp.net.browser.BrowserKernelException
 import io.github.rwpp.net.browser.BrowserKernelFailureKind
@@ -47,7 +43,6 @@ import io.github.rwpp.net.browser.BrowserKernelRequirement
 import io.github.rwpp.net.browser.BrowserKernelStage
 import io.github.rwpp.widget.UiLinearProgressIndicator
 import io.github.rwpp.widget.uiAnimationsEnabled
-import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -243,43 +238,59 @@ private fun BrowserKernelFailureDetails(failure: BrowserKernelException) {
 }
 
 @Composable
-internal fun BrowserKernelReadyNotice(version: String?, showNotice: Boolean) {
-    val motion = uiAnimationsEnabled()
-    val visibility = remember { MutableTransitionState(!motion).apply { targetState = true } }
-    LaunchedEffect(Unit) {
-        delay(1800)
-        visibility.targetState = false
+internal fun BrowserKernelUpdateBar(
+    checking: Boolean,
+    running: Boolean,
+    failure: BrowserKernelException?,
+    restartNeeded: Boolean,
+    clientUpdateRequired: Boolean,
+    target: BrowserKernelRequirement?,
+    progress: BrowserKernelProgress?,
+    onAction: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val status = when {
+        checking -> readI18n("browser.kernelChecking")
+        running -> when (progress?.stage) {
+            BrowserKernelStage.RETRYING -> readI18n("browser.kernelAutoRetrying",
+                arg = arrayOf(progress.retryAttempt.toString(), progress.maxRetries.toString()))
+            BrowserKernelStage.DOWNLOADING -> readI18n("browser.kernelDownloading")
+            else -> readI18n("browser.kernelPreparing")
+        }
+        failure != null -> readI18n(when (failure.kind) {
+            BrowserKernelFailureKind.NETWORK -> "browser.kernelNetworkFailed"
+            BrowserKernelFailureKind.VERIFICATION -> "browser.kernelVerificationFailed"
+            BrowserKernelFailureKind.FILE_ACCESS -> "browser.kernelFileAccessFailed"
+            BrowserKernelFailureKind.INSTALLATION -> "browser.kernelFailed"
+        })
+        restartNeeded -> readI18n("browser.kernelRestart")
+        target != null -> readI18n("browser.kernelUpdateAvailable", arg = arrayOf(target.manifest.componentVersion))
+        clientUpdateRequired -> readI18n("browser.kernelClientUpdate")
+        else -> return
     }
-    if (!showNotice || (!visibility.currentState && !visibility.targetState)) return
-
-    // Keep the short notice above the native web view without taking keyboard focus.
-    Popup(
-        alignment = Alignment.TopCenter,
-        properties = PopupProperties(focusable = false, dismissOnBackPress = false, dismissOnClickOutside = false),
-    ) {
-        AnimatedVisibility(
-            visibleState = visibility,
-            enter = if (motion) fadeIn(tween(170)) + slideInVertically(tween(230)) { -it / 4 } else EnterTransition.None,
-            exit = if (motion) fadeOut(tween(150)) + slideOutVertically(tween(190)) { -it / 5 } else ExitTransition.None,
-        ) {
-            val colors = MaterialTheme.colorScheme
-            Surface(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
-                shape = RoundedCornerShape(16.dp),
-                color = lerp(colors.surface, colors.primary, 0.07f),
-                contentColor = colors.onSurface,
-                border = BorderStroke(1.dp, colors.onSurface.copy(alpha = 0.15f)),
-                shadowElevation = 4.dp,
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
-                        .semantics { liveRegion = LiveRegionMode.Polite },
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
-                    Text(readI18n("browser.kernelReady"), style = MaterialTheme.typography.labelLarge, color = colors.onSurface)
-                    if (version != null) Text(version, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+    val action = when {
+        running -> "browser.kernelCancel"
+        checking -> null
+        failure != null -> "browser.kernelRetry"
+        target != null && !restartNeeded -> "browser.kernelUpgrade"
+        else -> null
+    }
+    val busy = checking || running
+    Surface(Modifier.fillMaxWidth().testTag("browser-kernel-update-bar"), color = MaterialTheme.colorScheme.surface) {
+        Column {
+            Row(Modifier.padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(status, modifier = Modifier.weight(1f).padding(vertical = 6.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+                    style = MaterialTheme.typography.labelMedium)
+                if (action != null) TextButton(onClick = onAction) { Text(readI18n(action)) }
+                if (!busy) TextButton(onClick = onDismiss) { Text(readI18n("common.close")) }
+            }
+            if (busy) {
+                val bar = Modifier.fillMaxWidth().height(3.dp)
+                if (running && progress?.stage == BrowserKernelStage.DOWNLOADING && progress.total > 0) {
+                    LinearProgressIndicator(progress = { (progress.bytes.toFloat() / progress.total).coerceIn(0f, 1f) }, modifier = bar)
+                } else {
+                    UiLinearProgressIndicator(modifier = bar)
                 }
             }
         }

@@ -138,6 +138,23 @@ class GamePortalUiTest {
         onNodeWithText("玩法主页").assertDoesNotExist()
     }
 
+    @Test fun roomReturnOpensTheHomepageWithoutPromptingForAnUpdatedExpansion() = runDesktopComposeUiTest {
+        val returningFromRoom = mutableStateOf(true)
+        val preferences = MultiplayerPreferences()
+        setContent {
+            MaterialTheme {
+                PortalExpansionEntry(portalGame, "https://platform.example", preferences,
+                    savePreferences = {}, active = true, onDecline = {}, requirePreloadConsent = !returningFromRoom.value) {
+                    Text("玩法主页")
+                }
+            }
+        }
+        onNodeWithText("玩法主页").assertIsDisplayed()
+        onNodeWithTag("game-portal-content-consent").assertDoesNotExist()
+        runOnIdle { returningFromRoom.value = false }
+        onNodeWithTag("portal-content-accept").assertIsDisplayed()
+    }
+
     @Test fun syncStatusReportsDownloadRatioAndReloadStageThenDisappears() = runDesktopComposeUiTest(width = 412, height = 844) {
         val status = mutableStateOf<PortalExpansionState?>(
             PortalExpansionState.Syncing(PortalExpansionProgress(PortalExpansionStage.DOWNLOADING, 50, 200)))

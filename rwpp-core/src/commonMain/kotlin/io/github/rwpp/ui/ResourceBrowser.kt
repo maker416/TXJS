@@ -10,6 +10,7 @@ package io.github.rwpp.ui
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -33,6 +34,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import io.github.rwpp.account.AccountSession
@@ -95,6 +97,7 @@ internal fun BrowserPage(
     browser: EmbeddedBrowserState,
     onExit: () -> Unit,
     nativeBusy: Boolean = false,
+    checkKernelUpdates: Boolean = true,
     topContent: @Composable () -> Unit = {},
     clientLogin: (suspend () -> Unit)?,
 ) {
@@ -145,52 +148,31 @@ internal fun BrowserPage(
     }
 
     ResourceBrowserLayout(
-        orientation = orientation.takeIf { active },
+        orientation = orientation.takeIf { active || browser.gamePortalBridge != null },
         modifier = Modifier.fillMaxSize(),
     ) {
         Column(Modifier.fillMaxSize()) {
-            if (active) topContent()
-            BoxWithConstraints(Modifier.weight(1f).fillMaxSize()) {
+            if (active && orientation == null) topContent()
+            Box(Modifier.weight(1f).fillMaxSize()) {
                 // 选择完成后才创建原生浏览器，让首次弹窗拥有完整的输入焦点。
                 if (orientation != null) {
-                    BrowserKernelGate(active, showNotice = overlaysAvailable, onReady = { kernelReady = it }) {
-                        key(browser) { EmbeddedBrowser(browser, Modifier.fillMaxSize()) }
-                    }
-                }
-
-                if (kernelReady && browser.isLoading && orientation != null && overlaysAvailable) {
-                    Popup(alignment = Alignment.TopStart, properties = PopupProperties(focusable = false)) {
-                        val progress = browser.progress
-                        if (progress == null) {
-                            UiLinearProgressIndicator(modifier = Modifier.width(maxWidth).height(3.dp))
-                        } else {
-                            LinearProgressIndicator(
-                                progress = { progress },
-                                modifier = Modifier.width(maxWidth).height(3.dp),
-                            )
-                        }
-                    }
-                }
-
-                (browser.clientLoginError ?: browser.error)?.takeIf { overlaysAvailable }?.let { error ->
-                    // 独立浮层，避免被桌面 Chromium 的原生窗口遮住。
-                    Popup(alignment = Alignment.TopCenter, properties = PopupProperties(focusable = false)) {
-                        Surface(color = MaterialTheme.colorScheme.surface) {
-                            Column(
-                                modifier = Modifier.widthIn(max = minOf(maxWidth, 440.dp)).padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                val loginFailed = clientLogin != null && browser.clientLoginError != null
-                                Text(readI18n(if (loginFailed) "browser.loginFailedTitle" else "browser.loadFailed"), color = MaterialTheme.colorScheme.error)
-                                Text(error, style = MaterialTheme.typography.bodySmall)
-                                Row {
-                                    if (clientLogin != null) {
-                                        TextButton(onClick = { attempt++ }) { Text(readI18n("browser.retryLogin")) }
-                                        TextButton(onClick = browser::openAsGuest) { Text(readI18n("browser.guest")) }
+                    BrowserKernelGate(active, showNotice = overlaysAvailable, checkForUpdates = checkKernelUpdates,
+                        onReady = { kernelReady = it }, header = { if (active) topContent() }) {
+                        BoxWithConstraints(Modifier.fillMaxSize()) {
+                            key(browser) { EmbeddedBrowser(browser, Modifier.fillMaxSize()) }
+                            if (browser.isLoading && overlaysAvailable) {
+                                Popup(alignment = Alignment.TopStart, properties = PopupProperties(focusable = false)) {
+                                    val progress = browser.progress
+                                    if (progress == null) {
+                                        UiLinearProgressIndicator(modifier = Modifier.width(maxWidth).height(3.dp))
                                     } else {
-                                        TextButton(onClick = browser::retryLoad) { Text(readI18n("browser.refresh")) }
+                                        LinearProgressIndicator(progress = { progress }, modifier = Modifier.width(maxWidth).height(3.dp))
                                     }
                                 }
+                            }
+                            val error = browser.clientLoginError ?: browser.error
+                            if (error != null && overlaysAvailable) {
+                                BrowserLoadError(browser, error, maxWidth, canSignIn = clientLogin != null, onRetryLogin = { attempt++ })
                             }
                         }
                     }
@@ -205,4 +187,35 @@ internal fun BrowserPage(
     // UI 线程沿用选图页面的采样入口，安装后无需重启或手动刷新地图列表。
     BrowserModDownloadDialog(browser, onMapsInstalled = { game.getAllMaps(true) })
     BrowserModUploadDialog(browser)
+}
+
+@Composable
+private fun BrowserLoadError(
+    browser: EmbeddedBrowserState,
+    error: String,
+    viewportWidth: Dp,
+    canSignIn: Boolean,
+    onRetryLogin: () -> Unit,
+) {
+    // 独立浮层，避免被桌面 Chromium 的原生窗口遮住。
+    Popup(alignment = Alignment.TopCenter, properties = PopupProperties(focusable = false)) {
+        Surface(color = MaterialTheme.colorScheme.surface) {
+            Column(
+                modifier = Modifier.widthIn(max = minOf(viewportWidth, 440.dp)).padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                val loginFailed = canSignIn && browser.clientLoginError != null
+                Text(readI18n(if (loginFailed) "browser.loginFailedTitle" else "browser.loadFailed"), color = MaterialTheme.colorScheme.error)
+                Text(error, style = MaterialTheme.typography.bodySmall)
+                Row {
+                    if (canSignIn) {
+                        TextButton(onClick = onRetryLogin) { Text(readI18n("browser.retryLogin")) }
+                        TextButton(onClick = browser::openAsGuest) { Text(readI18n("browser.guest")) }
+                    } else {
+                        TextButton(onClick = browser::retryLoad) { Text(readI18n("browser.refresh")) }
+                    }
+                }
+            }
+        }
+    }
 }

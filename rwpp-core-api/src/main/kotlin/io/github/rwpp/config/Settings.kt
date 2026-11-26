@@ -50,6 +50,7 @@ data class Settings(
     var resourceBrowserOrientation: ResourceBrowserOrientation? = null,
     /** null 表示尚未选择，首次上传模组时询问。 */
     var browserUploadSource: BrowserUploadSource? = null,
+    var keepGamePortalInBackground: Boolean = true,
     var enableOffscreenPanel: Boolean = false,
     @Volatile var displayTimeInGame: Boolean = false,
     var effectLimitForAllEffects: String = "Keep", // Zero, Keep, Unlimited

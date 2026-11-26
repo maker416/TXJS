@@ -57,6 +57,7 @@ internal class GamePortalController(
     private val preloadedExpansion: () -> PortalExpansionHandle? = { null },
     private val onExpansionJoinBlocked: (String) -> Unit = {},
     private val onExpansionChanged: () -> Unit = {},
+    private val foreground: () -> Boolean = { true },
 ) : GamePortalBridge {
     override val origin: String = requireNotNull(onlineGamePortalOrigin(approved.portalUrl))
     override val generation: String = UUID.randomUUID().toString()
@@ -72,13 +73,17 @@ internal class GamePortalController(
 
     fun bindEvents(emitter: (String, JsonObject) -> Unit) { emit = emitter }
     override fun isActive(): Boolean = active && currentSession()
+    override fun isInteractive(): Boolean = isActive() && foreground()
     override fun onDocumentChanged() {
         val next = document.incrementAndGet()
         scope.launch(Dispatchers.Main.immediate) {
             if (mutable.value.attempt?.document?.let { it < next } == true) cancelJoin()
         }
     }
-    private fun checkActive() { if (!isActive()) throw GamePortalException("session_expired") }
+    private fun checkActive() {
+        if (!isActive()) throw GamePortalException("session_expired")
+        if (!foreground()) throw GamePortalException("portal_in_background")
+    }
 
     private suspend fun fresh(): OnlineGame {
         checkActive()
@@ -218,7 +223,7 @@ internal class GamePortalController(
             throw GamePortalException("game_changed")
         }
     }
-    fun isCurrent(attempt: PortalJoinAttempt): Boolean = isActive() && !mutable.value.cancelling &&
+    fun isCurrent(attempt: PortalJoinAttempt): Boolean = isInteractive() && !mutable.value.cancelling &&
         mutable.value.attempt === attempt && attempt.document == document.get()
 
     fun finished(attempt: PortalJoinAttempt, success: Boolean, failure: ConnectionFailure? = null) {

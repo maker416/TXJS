@@ -10,9 +10,12 @@ package io.github.rwpp.platform
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.view.View
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
@@ -68,24 +71,38 @@ internal fun GamePortalEmbeddedBrowser(state: EmbeddedBrowserState, modifier: Mo
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current
     val browser = remember(state, context) { AndroidGamePortalBrowser(context, state) }
+    val visible = LocalGamePortalPageVisible.current
+    val currentlyVisible by rememberUpdatedState(visible)
     DisposableEffect(browser) {
         state.controller = browser
         browser.initialize()
         onDispose { state.controller = null; browser.dispose() }
     }
     DisposableEffect(browser, lifecycle) {
-        browser.session.setActive(lifecycle.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+        browser.session.setActive(!currentlyVisible || lifecycle.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> browser.session.setActive(true)
-                Lifecycle.Event.ON_PAUSE -> browser.session.setActive(false)
+                Lifecycle.Event.ON_PAUSE -> browser.session.setActive(!currentlyVisible)
                 else -> Unit
             }
         }
         lifecycle.lifecycle.addObserver(observer)
         onDispose { lifecycle.lifecycle.removeObserver(observer) }
     }
-    AndroidView(factory = { browser.view }, modifier = modifier)
+    AndroidView(factory = { browser.view }, modifier = modifier, update = { view ->
+        if (visible) {
+            if (view.session == null) view.setSession(browser.session)
+            view.visibility = View.VISIBLE
+            browser.session.setActive(lifecycle.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+        } else {
+            // GeckoView deactivates a session when its surface disappears. Release the
+            // display first so the same open session can continue without a surface.
+            if (view.session != null) view.releaseSession()
+            view.visibility = View.INVISIBLE
+            browser.session.setActive(true)
+        }
+    })
 }
 
 private class AndroidGamePortalBrowser(private val context: Context, private val state: EmbeddedBrowserState) : EmbeddedBrowserController {
@@ -203,6 +220,7 @@ private class AndroidGamePortalBrowser(private val context: Context, private val
     }
 
     private fun openExternal(url: String) {
+        if (!binding.isInteractive()) return
         val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return
         if (uri.scheme !in setOf("http", "https") || uri.userInfo != null) return
         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
@@ -210,7 +228,7 @@ private class AndroidGamePortalBrowser(private val context: Context, private val
     private fun clearDocument() { val previous = port; port = null; previous?.disconnect(); requests.toList().forEach(Job::cancel); requests.clear() }
     override fun emitPortalEvent(name: String, data: JsonObject) {
         val epoch = dispatcher.epoch()
-        view.post { if (!disposed && dispatcher.trusted(currentURL, true, epoch)) port?.postMessage(JSONObject().put("type", "event").put("payload", JSONObject().put("v", 1).put("event", name).put("data", JSONObject(data.toString())))) }
+        scope.launch { if (!disposed && dispatcher.trusted(currentURL, true, epoch)) port?.postMessage(JSONObject().put("type", "event").put("payload", JSONObject().put("v", 1).put("event", name).put("data", JSONObject(data.toString())))) }
     }
     override fun invalidatePortal() { dispatcher.revoke(); clearDocument(); if (session.isOpen) session.stop() }
     override fun goBack() { if (!disposed && binding.isActive()) session.goBack() }
@@ -222,7 +240,7 @@ private class AndroidGamePortalBrowser(private val context: Context, private val
         if (disposed) return
         disposed = true; dispatcher.revoke(); clearDocument(); scope.cancel()
         extension?.let { session.webExtensionController.setMessageDelegate(it, null, "rwppGamePortal") }
-        session.stop(); view.releaseSession(); session.close()
+        session.stop(); if (view.session != null) view.releaseSession(); session.close()
         if (!persistent) runtime.storageController.clearDataForSessionContext(contextID)
     }
 }

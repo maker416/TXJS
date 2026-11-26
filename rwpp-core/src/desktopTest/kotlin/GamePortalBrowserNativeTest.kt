@@ -15,6 +15,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.ComposePanel
+import androidx.compose.ui.awt.ComposeDialog
 import com.sun.net.httpserver.HttpServer
 import io.github.rwpp.widget.LocalDialogInteractive
 import kotlinx.coroutines.delay
@@ -35,7 +36,8 @@ import java.net.InetSocketAddress
 import java.util.UUID
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
-import javax.swing.JFrame
+import java.util.concurrent.atomic.AtomicReference
+import javax.swing.JDialog
 import javax.swing.SwingUtilities
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -53,6 +55,7 @@ class GamePortalBrowserNativeTest {
         val probes = LinkedBlockingQueue<JsonObject>()
         val externalNavigations = LinkedBlockingQueue<String>()
         val externalNavigation: (String) -> Unit = { externalNavigations.offer(it) }
+        val roomPhase = AtomicReference("initial")
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         fun html(exchange: com.sun.net.httpserver.HttpExchange, body: String) {
             val bytes = body.toByteArray()
@@ -76,6 +79,11 @@ class GamePortalBrowserNativeTest {
         server.createContext("/probe") { exchange ->
             probes.offer(Json.parseToJsonElement(exchange.requestBody.bufferedReader().readText()) as JsonObject)
             exchange.sendResponseHeaders(204, -1); exchange.close()
+        }
+        server.createContext("/room-phase") { exchange ->
+            val body = roomPhase.get().encodeToByteArray()
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
         }
         server.createContext("/normal") { exchange ->
             val marker = exchange.requestURI.query?.substringAfter("stage=") ?: "normal"
@@ -109,6 +117,17 @@ class GamePortalBrowserNativeTest {
                   location.assign('http://127.0.0.1:9/game-portal-outside');
                   setTimeout(()=>fetch('/probe',{method:'POST',body:JSON.stringify({marker:'origin-retained',origin:location.origin,bridge:typeof window.rwGame})}),300);}
                 if(window.rwGame)start();else window.addEventListener('rwGameReady',start,{once:true});
+                if ('$marker' === 'portal-first') {
+                  const documentId=String(Math.random());
+                  let previousPhase='initial';
+                  setInterval(async()=>{
+                    const phase=await fetch('/room-phase',{cache:'no-store'}).then(r=>r.text());
+                    if(phase===previousPhase)return;
+                    previousPhase=phase;
+                    const bridge=await rwGame.getPlayer().then(()=> 'ready', error=>error.code);
+                    await fetch('/probe',{method:'POST',body:JSON.stringify({marker:phase,documentId,bridge})});
+                  },250);
+                }
                 </script></body></html>""")
         }
         server.createContext("/frame") { exchange -> html(exchange, """<!doctype html><script>
@@ -120,7 +139,8 @@ class GamePortalBrowserNativeTest {
         server.start()
         val base = "http://127.0.0.1:${server.address.port}"
         val selected = mutableStateOf<EmbeddedBrowserState?>(null)
-        var frame: JFrame? = null
+        val pageVisible = mutableStateOf(true)
+        var frame: JDialog? = null
         val evidence = mutableListOf<JsonObject>()
         val unmatched = mutableListOf<JsonObject>()
         val platform = "https://platform.example/${UUID.randomUUID()}"
@@ -129,6 +149,7 @@ class GamePortalBrowserNativeTest {
             override val generation = generation
             override val storageKey = gamePortalStorageKey(platform, "https://accounts.example", "rwjs", account, game, base)
             override fun isActive() = true
+            override fun isInteractive() = pageVisible.value
             override suspend fun request(method: String, params: JsonObject): JsonObject = when (method) {
                 "getPlayer" -> buildJsonObject { put("account_id", "123456789012345678"); put("nickname", "测试玩家") }
                 "authorize" -> buildJsonObject { put("code", "one-use-native-test"); put("expires_at", 1800000000); put("game_app_id", "game-native-test") }
@@ -151,8 +172,23 @@ class GamePortalBrowserNativeTest {
         try {
             onEdt {
                 val panel = ComposePanel()
-                panel.setContent { MaterialTheme { Surface { CompositionLocalProvider(LocalDialogInteractive provides true, LocalGamePortalDesktopExternalNavigation provides externalNavigation) { selected.value?.let { state -> key(state) { EmbeddedBrowser(state, Modifier.fillMaxSize()) } } } } } }
-                frame = JFrame("Game portal isolation verification").apply { contentPane = panel; setSize(640, 480); isVisible = true }
+                val owner = JDialog().apply { title = "Game portal isolation verification" }.also { frame = it }
+                panel.setContent {
+                    MaterialTheme {
+                        Surface {
+                            CompositionLocalProvider(LocalDialogInteractive provides true,
+                                LocalGamePortalDesktopExternalNavigation provides externalNavigation,
+                                LocalDesktopBrowserPageOwner provides owner,
+                                LocalGamePortalPageVisible provides pageVisible.value) {
+                                selected.value?.let { state -> key(state) {
+                                    if (state.gamePortalBridge == null) EmbeddedBrowser(state, Modifier.fillMaxSize())
+                                    else BrowserPageWindow(pageVisible.value) { EmbeddedBrowser(state, Modifier.fillMaxSize()) }
+                                } }
+                            }
+                        }
+                    }
+                }
+                owner.apply { contentPane = panel; setSize(640, 480); isVisible = true }
                 selected.value = EmbeddedBrowserState("$base/normal?stage=normal-first")
             }
             assertEquals("undefined", probe("normal-first")["bridge"]?.jsonPrimitive?.content)
@@ -197,6 +233,24 @@ class GamePortalBrowserNativeTest {
                 assertEquals(base, retained["origin"]?.jsonPrimitive?.content)
                 assertEquals("object", retained["bridge"]?.jsonPrimitive?.content)
                 assertEquals(false, onEdt { selected.value?.canGoBack })
+                if (stage == "portal-first") {
+                    val (controller, browserWindow) = onEdt {
+                        requireNotNull(selected.value?.controller) to ownerBrowserWindow(requireNotNull(frame))
+                    }
+                    onEdt { pageVisible.value = false }
+                    runBlocking { withTimeout(5_000) { while (onEdt { browserWindow.isShowing }) delay(25) } }
+                    onEdt { frame?.isVisible = false }
+                    roomPhase.set("in-room")
+                    val hidden = probe("in-room")
+                    assertEquals("portal_in_background", hidden["bridge"]?.jsonPrimitive?.content)
+                    onEdt { frame?.isVisible = true; pageVisible.value = true }
+                    runBlocking { withTimeout(5_000) { while (!onEdt { browserWindow.isShowing }) delay(25) } }
+                    roomPhase.set("returned")
+                    val shown = probe("returned")
+                    assertEquals("ready", shown["bridge"]?.jsonPrimitive?.content)
+                    assertEquals(hidden.getValue("documentId"), shown.getValue("documentId"))
+                    assertTrue(onEdt { selected.value?.controller === controller })
+                }
             }
             replace(EmbeddedBrowserState("$base/normal?stage=normal-return"))
             val normal = probe("normal-return")
@@ -212,6 +266,7 @@ class GamePortalBrowserNativeTest {
             server.stop(0)
         }
     }
+    private fun ownerBrowserWindow(frame: JDialog) = frame.ownedWindows.single { it is ComposeDialog && it.isShowing }
     private fun <T> onEdt(action: () -> T): T {
         if (SwingUtilities.isEventDispatchThread()) return action()
         var result: T? = null; var failure: Throwable? = null

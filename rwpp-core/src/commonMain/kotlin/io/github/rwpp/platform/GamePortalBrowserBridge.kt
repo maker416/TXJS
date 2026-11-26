@@ -27,6 +27,7 @@ interface GamePortalBridge {
     val generation: String
     val storageKey: String? get() = null
     fun isActive(): Boolean
+    fun isInteractive(): Boolean = isActive()
     fun onDocumentChanged() = Unit
     suspend fun request(method: String, params: JsonObject): JsonObject
 }
@@ -74,6 +75,7 @@ internal class GamePortalBrowserDispatcher(private val binding: GamePortalBridge
             put("error", buildJsonObject { put("code", code); put("message", message) })
         }.toString()
         val method = (input["method"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull ?: return failure("invalid_request", "Invalid bridge request")
+        if (!binding.isInteractive()) return failure("portal_in_background", "The game portal is in the background")
         val params = input["params"] as? JsonObject ?: return failure("invalid_request", "Invalid bridge parameters")
         if ((input["v"] as? JsonPrimitive)?.intOrNull != 1 || input.keys.any { it !in setOf("v", "id", "method", "params") }) return failure("invalid_request", "Invalid bridge protocol")
         val allowedFields = when (method) {

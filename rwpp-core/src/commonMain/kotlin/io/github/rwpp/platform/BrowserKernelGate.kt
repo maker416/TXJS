@@ -8,12 +8,9 @@
 package io.github.rwpp.platform
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import io.github.rwpp.app.UpdateDownloadSession
-import io.github.rwpp.i18n.readI18n
 import io.github.rwpp.net.Net
 import io.github.rwpp.net.browser.*
 import io.github.rwpp.widget.LocalDialogInteractive
@@ -44,8 +41,22 @@ internal object BrowserKernelRuntime {
 internal data class BrowserKernelDiscovery(val update: BrowserKernelUpdate, val source: BrowserKernelSource)
 
 @Composable
-internal fun BrowserKernelGate(active: Boolean, showNotice: Boolean = true, onReady: (Boolean) -> Unit, content: @Composable () -> Unit) {
-    if (!browserKernelDownloadRequired) { SideEffect { onReady(true) }; content(); return }
+internal fun BrowserKernelGate(
+    active: Boolean,
+    showNotice: Boolean = true,
+    checkForUpdates: Boolean = true,
+    onReady: (Boolean) -> Unit,
+    header: @Composable () -> Unit = {},
+    content: @Composable () -> Unit,
+) {
+    if (!browserKernelDownloadRequired) {
+        SideEffect { onReady(active) }
+        Column(Modifier.fillMaxSize()) {
+            header()
+            Box(Modifier.weight(1f).fillMaxWidth()) { content() }
+        }
+        return
+    }
     val environment = rememberBrowserKernelEnvironment()
     val net = koinInject<Net>()
     val client = remember(net) { net.client.newBuilder().readTimeout(60, TimeUnit.SECONDS).callTimeout(15, TimeUnit.MINUTES).build() }
@@ -54,83 +65,101 @@ internal fun BrowserKernelGate(active: Boolean, showNotice: Boolean = true, onRe
     BrowserKernelGateContent(environment, client, source, active, onReady, discover = { session ->
         val release = source.latest(session)
         BrowserKernelDiscovery(BrowserKernelUpdateResolver(metadataClient).resolve(environment.requirement, release, session), release.source())
-    }, showNotice = showNotice, content = content)
+    }, showNotice = showNotice, checkForUpdates = checkForUpdates, header = header, content = content)
 }
 
 @Composable
-internal fun BrowserKernelGateContent(environment: BrowserKernelEnvironment, client: okhttp3.OkHttpClient,
-    source: BrowserKernelSource, active: Boolean, onReady: (Boolean) -> Unit,
+internal fun BrowserKernelGateContent(
+    environment: BrowserKernelEnvironment,
+    client: okhttp3.OkHttpClient,
+    source: BrowserKernelSource,
+    active: Boolean,
+    onReady: (Boolean) -> Unit,
     discover: ((UpdateDownloadSession) -> BrowserKernelDiscovery)? = null,
-    showNotice: Boolean = true, content: @Composable () -> Unit) {
-    val manager = remember(environment) { BrowserKernelManager(environment.root, client) }
-    var ready by remember(environment) { mutableStateOf(false) }
-    var checking by remember(environment, active) { mutableStateOf(true) }
-    var running by remember(environment, active) { mutableStateOf(false) }
-    var failure by remember(environment, active) { mutableStateOf<BrowserKernelException?>(null) }
-    var restartNeeded by remember(environment, active) { mutableStateOf(false) }
-    var clientUpdateRequired by remember(environment, active) { mutableStateOf(false) }
-    var local by remember(environment, active) { mutableStateOf<BrowserKernelRequirement?>(null) }
-    var target by remember(environment, active) { mutableStateOf<BrowserKernelRequirement?>(null) }
+    showNotice: Boolean = true,
+    checkForUpdates: Boolean = true,
+    header: @Composable () -> Unit = {},
+    content: @Composable () -> Unit,
+) {
+    val manager = remember(environment, client) { BrowserKernelManager(environment.root, client) }
+    var local by remember(environment) { mutableStateOf<BrowserKernelRequirement?>(null) }
+    var checking by remember(environment) { mutableStateOf(true) }
+    var running by remember(environment) { mutableStateOf(false) }
+    var failure by remember(environment) { mutableStateOf<BrowserKernelException?>(null) }
+    var restartNeeded by remember(environment) { mutableStateOf(false) }
+    var clientUpdateRequired by remember(environment) { mutableStateOf(false) }
+    var target by remember(environment) { mutableStateOf<BrowserKernelRequirement?>(null) }
     var downloadSource by remember(environment) { mutableStateOf(source) }
-    var recheck by remember { mutableIntStateOf(0) }
-    var progress by remember(environment, active) { mutableStateOf<BrowserKernelProgress?>(null) }
-    var currentChoice by remember(environment, active) { mutableStateOf<BrowserKernelRequirement?>(null) }
+    var recheck by remember(environment) { mutableIntStateOf(0) }
+    var checkedAttempt by remember(environment) { mutableIntStateOf(0) }
+    var progress by remember(environment) { mutableStateOf<BrowserKernelProgress?>(null) }
+    var statusDismissed by remember(environment) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    var cancellation by remember { mutableStateOf<UpdateDownloadSession?>(null) }
+    var cancellation by remember(environment) { mutableStateOf<UpdateDownloadSession?>(null) }
 
     suspend fun enable(session: UpdateDownloadSession, requirement: BrowserKernelRequirement, directory: File = File(environment.root, requirement.id)) {
         session.checkActive()
-        val binding = withContext(Dispatchers.IO) { BrowserKernelRuntime.bindVerified(environment.requirement.id, requirement, directory, manager) }
+        val binding = withContext(Dispatchers.IO) {
+            BrowserKernelRuntime.bindVerified(environment.requirement.id, requirement, directory, manager)
+        }
         session.checkActive()
         local = binding.requirement ?: environment.requirement
-        ready = true
     }
-    LaunchedEffect(environment, active, recheck, currentChoice) {
-        if (!active) { cancellation?.cancel(); return@LaunchedEffect }
+
+    LaunchedEffect(environment, active, checkForUpdates, recheck) {
         cancellation?.cancel()
-        running = false; progress = null
-        checking = true; ready = false; failure = null; restartNeeded = false; target = null
+        cancellation = null
+        running = false
+        progress = null
+        checking = false
+        if (!active) return@LaunchedEffect
+
         val session = UpdateDownloadSession().also { cancellation = it }
         try {
-            val chosen = currentChoice
-            if (chosen != null) {
-                enable(session, chosen)
-                return@LaunchedEffect
-            }
-            clientUpdateRequired = false
-            local = null
-            val cached = withContext(Dispatchers.IO) {
-                manager.newestInstalled(environment.requirement) ?: environment.legacyDirectory?.let {
-                    manager.adoptLegacy(environment.requirement, it)?.let { environment.requirement }
+            if (local == null) {
+                checking = true
+                val bound = BrowserKernelRuntime.binding(environment.requirement.id)
+                if (bound != null) {
+                    local = bound.requirement ?: environment.requirement
+                } else {
+                    val installed = withContext(Dispatchers.IO) {
+                        manager.newestInstalled(environment.requirement) ?: environment.legacyDirectory?.let {
+                            manager.adoptLegacy(environment.requirement, it)?.let { environment.requirement }
+                        }
+                    }
+                    if (installed != null) enable(session, installed)
                 }
             }
-            val bound = BrowserKernelRuntime.binding(environment.requirement.id)
-            local = bound?.let { it.requirement ?: environment.requirement } ?: cached
-            val discovery = try { withContext(Dispatchers.IO) { discover?.invoke(session) } }
-            catch (error: Exception) {
-                if (error is CancellationException || session.isCancelled) throw error
-                org.slf4j.LoggerFactory.getLogger("browser-kernel").warn("Cannot check latest browser component; retaining verified local version", error)
-                if (local == null) throw error
-                null
-            }
+            if (!checkForUpdates && recheck == checkedAttempt && local != null) return@LaunchedEffect
+
+            checkedAttempt = recheck
+            checking = true
+            statusDismissed = false
+            failure = null
+            restartNeeded = false
+            target = null
+            clientUpdateRequired = false
+            val discovery = withContext(Dispatchers.IO) { discover?.invoke(session) }
             session.checkActive()
             clientUpdateRequired = discovery?.update?.newerClientRequired == true
             downloadSource = discovery?.source ?: source
             val remote = discovery?.update?.requirement
-            val selected = listOfNotNull(cached, local, remote).maxByOrNull { requireNotNull(BrowserKernelVersion.parse(it.manifest.componentVersion)) }
-                ?: if (discover == null) environment.requirement else throw BrowserKernelException.from(
+            val installed = local
+            if (installed == null) {
+                target = remote ?: if (discover == null) environment.requirement else throw BrowserKernelException.from(
                     java.io.IOException("Latest Release has no compatible browser component"), fallback = BrowserKernelFailureKind.VERIFICATION)
-            if (remote != null && local?.manifest?.componentVersion == remote.manifest.componentVersion && local?.manifestSha256 != remote.manifestSha256) {
-                throw BrowserKernelException.from(java.io.IOException("Browser component changed without a version bump"),
-                    fallback = BrowserKernelFailureKind.VERIFICATION)
-            }
-            target = selected
-            val installed = if (selected == cached) File(environment.root, selected.id)
-                else withContext(Dispatchers.IO) { manager.installed(selected) }
-            session.checkActive()
-            if (installed != null) {
-                if (bound != null && selected.id != local?.id) restartNeeded = true
-                else enable(session, selected, installed)
+            } else if (remote != null) {
+                val localVersion = requireNotNull(BrowserKernelVersion.parse(installed.manifest.componentVersion))
+                val remoteVersion = requireNotNull(BrowserKernelVersion.parse(remote.manifest.componentVersion))
+                if (remoteVersion == localVersion && remote.manifestSha256 != installed.manifestSha256) {
+                    throw BrowserKernelException.from(java.io.IOException("Browser component changed without a version bump"),
+                        fallback = BrowserKernelFailureKind.VERIFICATION)
+                }
+                if (remoteVersion > localVersion) {
+                    restartNeeded = withContext(Dispatchers.IO) { manager.installed(remote) != null }
+                    session.checkActive()
+                    target = remote
+                }
             }
         } catch (error: Exception) {
             if (error is CancellationException) throw error
@@ -145,65 +174,59 @@ internal fun BrowserKernelGateContent(environment: BrowserKernelEnvironment, cli
             }
         }
     }
-    // Account changes replace the caller's browser state while the verified runtime stays ready.
-    // Notify the current callback on every composition, including that replacement.
-    val browserReady = ready && !checking
+
+    val browserReady = local != null
     SideEffect { onReady(active && browserReady) }
     val currentOnReady by rememberUpdatedState(onReady)
     DisposableEffect(environment) { onDispose { cancellation?.cancel(); currentOnReady(false) } }
-    Box(Modifier.fillMaxSize()) {
-        if (browserReady || (!active && ready)) {
-            if (clientUpdateRequired) Column(Modifier.fillMaxSize()) {
-                Text(readI18n("browser.kernelClientUpdate"), modifier = Modifier.padding(12.dp))
-                Box(Modifier.weight(1f)) { content() }
-            } else content()
+
+    val downloadOrRetry: () -> Unit = action@{
+        if (running) { cancellation?.cancel(); return@action }
+        val requirement = target
+        if (requirement == null) { recheck++; return@action }
+        val releaseSource = downloadSource
+        val session = UpdateDownloadSession().also { cancellation = it }
+        running = true
+        failure = null
+        scope.launch {
+            try {
+                val installed = withContext(Dispatchers.IO) {
+                    manager.install(requirement, releaseSource, session) { update ->
+                        scope.launch { if (cancellation === session) progress = update }
+                    }
+                }
+                session.checkActive()
+                enable(session, requirement, installed)
+                restartNeeded = local?.id != requirement.id
+                if (!restartNeeded) target = null
+            } catch (error: Exception) {
+                if (!session.isCancelled && error !is CancellationException) {
+                    org.slf4j.LoggerFactory.getLogger("browser-kernel").error("Cannot prepare browser kernel", error)
+                    failure = BrowserKernelException.from(error)
+                }
+            } finally {
+                if (cancellation === session) {
+                    running = false
+                    cancellation = null
+                    progress = null
+                }
+            }
         }
-        if (active) BrowserKernelPanel(
-            visible = !browserReady,
-            checking = checking,
-            running = running,
-            failure = failure,
-            restartNeeded = restartNeeded,
-            clientUpdateRequired = clientUpdateRequired,
-            local = local,
-            target = target,
-            progress = progress,
-            onContinue = if (!browserReady && !running && local != null && currentChoice == null) {
-                {
-                    // Stop a slow metadata request before activating the verified local component.
-                    cancellation?.cancel()
-                    currentChoice = local
-                }
-            } else null,
-            onPrimaryAction = action@{
-                if (ready) return@action
-                if (running) { cancellation?.cancel(); return@action }
-                val requirement = target
-                if (requirement == null) { currentChoice = null; recheck++; return@action }
-                val session = UpdateDownloadSession().also { cancellation = it }
-                running = true; failure = null
-                scope.launch {
-                    try {
-                        val installed = withContext(Dispatchers.IO) {
-                            manager.install(requirement, downloadSource, session) { update ->
-                                scope.launch { if (cancellation === session) progress = update }
-                            }
-                        }
-                        session.checkActive()
-                        val bound = BrowserKernelRuntime.binding(environment.requirement.id)
-                        if (bound != null && (bound.requirement ?: environment.requirement).id != requirement.id) restartNeeded = true
-                        else enable(session, requirement, installed)
-                    } catch (error: Exception) {
-                        if (!session.isCancelled && error !is CancellationException) {
-                            org.slf4j.LoggerFactory.getLogger("browser-kernel").error("Cannot prepare browser kernel ${environment.requirement.id}", error)
-                            failure = BrowserKernelException.from(error)
-                        }
-                    } finally { if (cancellation === session) { running = false; cancellation = null; progress = null } }
-                }
-            },
-        )
-        if (active && browserReady) {
-            BrowserKernelReadyNotice(local?.manifest?.componentVersion, showNotice && LocalDialogInteractive.current)
+    }
+    Column(Modifier.fillMaxSize()) {
+        if (browserReady && active && showNotice && LocalDialogInteractive.current && !statusDismissed) {
+            BrowserKernelUpdateBar(checking, running, failure, restartNeeded, clientUpdateRequired,
+                target, progress, downloadOrRetry, onDismiss = { statusDismissed = true })
+        }
+        header()
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            if (browserReady) {
+                content()
+            } else if (active) {
+                BrowserKernelPanel(visible = true, checking = checking, running = running, failure = failure,
+                    restartNeeded = restartNeeded, clientUpdateRequired = clientUpdateRequired, local = null, target = target,
+                    progress = progress, onContinue = null, onPrimaryAction = downloadOrRetry)
+            }
         }
     }
 }

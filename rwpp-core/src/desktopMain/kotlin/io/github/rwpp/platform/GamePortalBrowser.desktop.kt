@@ -88,14 +88,16 @@ suspend fun closeDesktopGamePortalForExit() = DesktopGamePortalBrowser.closeForE
 internal fun GamePortalEmbeddedBrowser(state: EmbeddedBrowserState, modifier: Modifier) {
     val background = MaterialTheme.colorScheme.surface
     val externalNavigation = LocalGamePortalDesktopExternalNavigation.current
+    val visible = LocalGamePortalPageVisible.current
     val browser = remember(state, externalNavigation) { DesktopGamePortalBrowser(state, Color(background.toArgb()), externalNavigation) }
     DisposableEffect(browser) {
         state.controller = browser
         onDispose { state.controller = null; browser.dispose() }
     }
     BoxWithConstraints(modifier) {
-        SwingPanel(factory = browser::createPanel, background = background, modifier = Modifier.fillMaxSize())
-        if (!browser.contentShown && LocalDialogInteractive.current) {
+        SwingPanel(factory = browser::createPanel, background = background, modifier = Modifier.fillMaxSize(),
+            update = { it.isVisible = visible })
+        if (visible && !browser.contentShown && LocalDialogInteractive.current) {
             Popup(alignment = Alignment.Center, properties = PopupProperties(focusable = false)) {
                 Box(Modifier.size(maxWidth, maxHeight).background(background))
             }
@@ -314,6 +316,7 @@ private class DesktopGamePortalBrowser(private val state: EmbeddedBrowserState, 
     }
     private fun publish(action: () -> Unit) { SwingUtilities.invokeLater { if (!disposed) action() } }
     private fun openExternal(url: String) { runCatching {
+        if (!binding.isInteractive()) return
         val uri = URI(url)
         if (uri.scheme in setOf("http", "https") && uri.rawUserInfo == null) {
             if (externalNavigation != null) externalNavigation.invoke(uri.toString())

@@ -392,6 +392,14 @@ fun SettingsView(
 
                                     ResourceBrowserOrientationSetting(settings, configIO)
                                     BrowserUploadSourceSetting(settings, configIO)
+                                    SettingsSwitchComp(
+                                        readI18n("settings.keepGamePortalInBackground"),
+                                        defaultValue = settings.keepGamePortalInBackground,
+                                        customConfigSettingAction = {
+                                            settings.keepGamePortalInBackground = it
+                                            configIO.saveConfig(settings)
+                                        },
+                                    )
                                 }
                             }
 

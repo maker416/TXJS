@@ -131,6 +131,7 @@ fun App(
     }
     var isSinglePlayerGame by remember { mutableStateOf(false) }
     var roomExitInProgress by remember { mutableStateOf(false) }
+    var joinedPortal by remember { mutableStateOf<LauncherPage.GamePortal?>(null) }
     val appScope = rememberCoroutineScope()
 
     val updateController = remember {
@@ -465,15 +466,36 @@ fun App(
                     )
                 }
 
+                val roomPortal = joinedPortal?.takeIf {
+                    launcherPage == LauncherPage.Room && GameSessionController.multiplayerReturnPage == it
+                }
                 val portalRoute = launcherPage as? LauncherPage.GamePortal
+                    ?: roomPortal?.takeIf { settings.keepGamePortalInBackground }
+                SideEffect {
+                    if (joinedPortal != portalRoute && joinedPortal != roomPortal) joinedPortal = null
+                }
                 if (portalRoute != null) {
-                    LauncherBrowserPageHost(portalRoute, EnterTransition.None, ExitTransition.None) {
-                        GamePortalView(portalRoute,
-                            onExit = { resetNavigation(LauncherPage.GameplayHall) },
-                            onOpenRoom = {
-                                isSinglePlayerGame = false
-                                GameSessionController.openMultiplayerRoom()
-                            })
+                    key(portalRoute) {
+                        LauncherGamePortalPageHost(portalRoute) {
+                            GamePortalView(
+                                route = portalRoute,
+                                returningFromRoom = joinedPortal == portalRoute,
+                                retainedInRoom = {
+                                    settings.keepGamePortalInBackground && joinedPortal == portalRoute &&
+                                        launcherPage == LauncherPage.Room && GameSessionController.multiplayerReturnPage == portalRoute
+                                },
+                                onForgetRoomReturn = { if (joinedPortal == portalRoute) joinedPortal = null },
+                                onExit = {
+                                    joinedPortal = null
+                                    resetNavigation(LauncherPage.GameplayHall)
+                                },
+                                onOpenRoom = {
+                                    joinedPortal = portalRoute
+                                    isSinglePlayerGame = false
+                                    GameSessionController.openMultiplayerRoom()
+                                },
+                            )
+                        }
                     }
                 }
 

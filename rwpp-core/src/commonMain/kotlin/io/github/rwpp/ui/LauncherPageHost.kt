@@ -21,6 +21,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.zIndex
 import io.github.rwpp.platform.BackHandlerScope
 import io.github.rwpp.platform.BrowserPageWindow
+import io.github.rwpp.platform.LocalGamePortalPageVisible
 import io.github.rwpp.widget.LocalDialogInteractive
 
 internal val LocalPageAnimatedVisibilityScope =
@@ -51,6 +52,23 @@ internal fun LauncherBrowserPageHost(
 ) {
     LauncherPageHost(page, enter, exit) {
         BrowserPageWindow(visible = LocalDialogInteractive.current, content = content)
+    }
+}
+
+/** Keep the browser's native host mounted while its room owns the screen. */
+@Composable
+internal fun LauncherGamePortalPageHost(page: LauncherPage.GamePortal, content: @Composable () -> Unit) {
+    val parentInteractive = LocalDialogInteractive.current
+    val interactive = rememberUpdatedState {
+        parentInteractive && launcherPage == page && !UI.showFriendsView && !UI.showAccountView
+    }
+    CompositionLocalProvider(
+        LocalDialogInteractive provides interactive.value(),
+        LocalGamePortalPageVisible provides (launcherPage == page),
+    ) {
+        BackHandlerScope(enabled = { interactive.value() }) {
+            BrowserPageWindow(visible = interactive.value(), content = content)
+        }
     }
 }
 

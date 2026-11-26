@@ -218,7 +218,7 @@ class BrowserKernelGateTest {
             runOnIdle { assertEquals(0, f.calls.get()) }
         }
     }
-    @Test fun latestCompatibleVersionPromptsBeforeDownloadingAndActivatesOnFirstUse(): Unit = Fixture().use { f ->
+    @Test fun installedKernelOpensBeforeOfferingAnUpgrade(): Unit = Fixture().use { f ->
         val old = f.component("1.0.0"); val newer = f.component("1.1.0")
         val manager = BrowserKernelManager(f.root, f.client)
         manager.install(old, f.source, UpdateDownloadSession()); f.calls.set(0)
@@ -228,11 +228,13 @@ class BrowserKernelGateTest {
             setContent { MaterialTheme { BrowserKernelGateContent(env, f.client, f.source, true, ready::set,
                 discover = { BrowserKernelDiscovery(BrowserKernelUpdate(newer), f.source) }) { Text("Updated browser") } } }
             waitUntil(timeoutMillis = 5000) { onAllNodesWithText("下载升级").fetchSemanticsNodes().isNotEmpty() }
-            runOnIdle { assertFalse(ready.get()); assertEquals(0, f.calls.get()) }
+            onNodeWithText("Updated browser").assertIsDisplayed()
+            onNodeWithTag("browser-kernel-update-bar").assertIsDisplayed()
+            runOnIdle { assertTrue(ready.get()); assertEquals(0, f.calls.get()) }
             onNodeWithText("下载升级").performClick()
-            waitUntil(timeoutMillis = 5000) { ready.get() }
-            assertEquals(newer, BrowserKernelRuntime.binding(old.id)?.requirement)
-            assertEquals(newer.id, File(f.root, ".active-test-1-v1-desktop-${f.arch}").readText())
+            waitUntil(timeoutMillis = 5000) { manager.newestInstalled(old) == newer }
+            onNodeWithText("Updated browser").assertIsDisplayed()
+            assertEquals(old, BrowserKernelRuntime.binding(old.id)?.requirement)
         }
     }
     @Test fun updateOfAnAlreadyLoadedRuntimeIsStagedUntilRestart(): Unit = Fixture().use { f ->
@@ -248,11 +250,10 @@ class BrowserKernelGateTest {
             waitUntil(timeoutMillis = 5000) { onAllNodesWithText("下载升级").fetchSemanticsNodes().isNotEmpty() }
             onNodeWithText("下载升级").performClick()
             waitUntil(timeoutMillis = 5000) { onAllNodesWithText("新组件已下载并校验。当前进程仍使用旧内核，请重启客户端后启用新版本。").fetchSemanticsNodes().isNotEmpty() }
-            runOnIdle { assertFalse(ready.get()); assertEquals(old, BrowserKernelRuntime.binding(old.id)?.requirement) }
+            runOnIdle { assertTrue(ready.get()); assertEquals(old, BrowserKernelRuntime.binding(old.id)?.requirement) }
             assertEquals(newer, manager.newestInstalled(old))
             assertEquals(old.id, File(f.root, ".active-test-1-v1-desktop-${f.arch}").readText())
-            onNodeWithText("继续使用当前版本").performClick()
-            waitUntil(timeoutMillis = 5000) { ready.get() }
+            onNodeWithText("Existing browser").assertIsDisplayed()
         }
     }
     @Test fun failedLatestCheckStillAllowsVerifiedOfflineUse(): Unit = Fixture().use { f ->
@@ -263,7 +264,7 @@ class BrowserKernelGateTest {
             val ready = AtomicBoolean(false)
             setContent { MaterialTheme { BrowserKernelGateContent(f.environment.copy(requirement = local), f.client, f.source, true, ready::set,
                 discover = { checks.incrementAndGet(); throw IOException("Offline") }) { Text("Offline after check") } } }
-            waitUntil(timeoutMillis = 5000) { ready.get() }
+            waitUntil(timeoutMillis = 5000) { ready.get() && checks.get() == 1 }
             assertEquals(1, checks.get()); assertEquals(0, f.calls.get())
         }
     }
@@ -292,16 +293,15 @@ class BrowserKernelGateTest {
             runOnIdle { active = false }
             runOnIdle { available.set(newer); active = true }
             waitUntil(timeoutMillis = 5000) { onAllNodesWithText("下载升级").fetchSemanticsNodes().isNotEmpty() }
-            assertEquals(2, checks.get()); assertFalse(ready.get())
+            assertEquals(2, checks.get()); assertTrue(ready.get())
         }
     }
-    @Test fun eachEntryShowsCheckingThenBrieflyShowsReadyAlongsideTheBrowser(): Unit = Fixture().use { f ->
+    @Test fun eachNewEntryShowsCheckingAlongsideTheBrowser(): Unit = Fixture().use { f ->
         val local = f.component("1.0.0")
         BrowserKernelManager(f.root, f.client).install(local, f.source, UpdateDownloadSession())
         val checks = AtomicInteger()
         val releaseChecks = List(2) { CountDownLatch(1) }
         val checkingText = "正在检查浏览器组件和最新发行版…"
-        val readyText = "浏览器组件已就绪"
         runDesktopComposeUiTest {
             var active by mutableStateOf(true)
             val ready = AtomicBoolean(false)
@@ -319,28 +319,26 @@ class BrowserKernelGateTest {
                 for ((index, releaseCheck) in releaseChecks.withIndex()) {
                     waitUntil(timeoutMillis = 5000) { checks.get() == index + 1 }
                     onNodeWithText(checkingText).assertIsDisplayed()
-                    onNodeWithText(readyText).assertDoesNotExist()
-                    onNodeWithText("Open browser").assertDoesNotExist()
+                    onNodeWithTag("browser-kernel-update-bar").assertIsDisplayed()
+                    onNodeWithText("Open browser").assertIsDisplayed()
+                    assertTrue(ready.get())
 
                     releaseCheck.countDown()
-                    waitUntil(timeoutMillis = 5000) { ready.get() }
+                    waitUntil(timeoutMillis = 5000) { onAllNodesWithText(checkingText).fetchSemanticsNodes().isEmpty() }
                     onNodeWithText("Open browser").assertIsDisplayed()
-                    onNodeWithText(readyText).assertIsDisplayed()
-                    onNodeWithText(checkingText).assertDoesNotExist()
 
                     if (index < releaseChecks.lastIndex) {
                         runOnIdle { active = false }
                         runOnIdle { active = true }
                     }
                 }
-                waitUntil(timeoutMillis = 5000) { onAllNodesWithText(readyText).fetchSemanticsNodes().isEmpty() }
                 onNodeWithText("Open browser").assertIsDisplayed()
             } finally {
                 releaseChecks.forEach { it.countDown() }
             }
         }
     }
-    @Test fun usingTheVerifiedVersionOpensTheBrowserAndCancelsAnInFlightCheck(): Unit = Fixture().use { f ->
+    @Test fun roomReturnKeepsTheBrowserMountedAndDoesNotRestartAnInterruptedCheck(): Unit = Fixture().use { f ->
         val local = f.component("1.0.0")
         val newer = f.component("1.1.0")
         BrowserKernelManager(f.root, f.client).install(local, f.source, UpdateDownloadSession())
@@ -348,12 +346,18 @@ class BrowserKernelGateTest {
         val remoteSession = AtomicReference<UpdateDownloadSession>()
         val releaseCheck = CountDownLatch(1)
         val checkCancelled = AtomicBoolean(false)
+        val checks = AtomicInteger()
+        val mounts = AtomicInteger()
         runDesktopComposeUiTest {
             val ready = AtomicBoolean(false)
+            var visible by mutableStateOf(true)
+            var checkForUpdates by mutableStateOf(true)
             setContent {
                 MaterialTheme {
-                    BrowserKernelGateContent(f.environment.copy(requirement = local), f.client, f.source, true, ready::set,
+                    BrowserKernelGateContent(f.environment.copy(requirement = local), f.client, f.source, visible, ready::set,
+                        checkForUpdates = checkForUpdates,
                         discover = { session ->
+                            checks.incrementAndGet()
                             remoteSession.set(session)
                             check(releaseCheck.await(10, TimeUnit.SECONDS))
                             try {
@@ -363,23 +367,28 @@ class BrowserKernelGateTest {
                                 checkCancelled.set(true)
                                 throw error
                             }
-                        }) { Text("Open browser with local version") }
+                        }) {
+                        DisposableEffect(Unit) { mounts.incrementAndGet(); onDispose {} }
+                        Text("Open browser with local version")
+                    }
                 }
             }
             try {
                 waitUntil(timeoutMillis = 5000) { remoteSession.get() != null }
                 onNodeWithText("正在检查浏览器组件和最新发行版…").assertIsDisplayed()
-                onNodeWithText("继续使用当前版本").assertIsDisplayed().performClick()
-                waitUntil(timeoutMillis = 5000) { ready.get() }
-                assertTrue(remoteSession.get().isCancelled)
                 onNodeWithText("Open browser with local version").assertIsDisplayed()
+                runOnIdle { visible = false; checkForUpdates = false }
+                waitUntil(timeoutMillis = 5000) { remoteSession.get().isCancelled }
             } finally {
                 releaseCheck.countDown()
             }
             waitUntil(timeoutMillis = 5000) { checkCancelled.get() }
+            runOnIdle { visible = true }
+            waitUntil(timeoutMillis = 5000) { ready.get() }
             onNodeWithText("Open browser with local version").assertIsDisplayed()
-            onNodeWithText("下载升级").assertDoesNotExist()
-            onNodeWithTag("browser-kernel-failure-details").assertDoesNotExist()
+            onNodeWithTag("browser-kernel-update-bar").assertDoesNotExist()
+            assertEquals(1, checks.get())
+            assertEquals(1, mounts.get())
             assertEquals(local, BrowserKernelRuntime.binding(local.id)?.requirement)
             assertEquals(0, f.calls.get())
         }
@@ -393,9 +402,8 @@ class BrowserKernelGateTest {
             setContent { MaterialTheme { BrowserKernelGateContent(f.environment.copy(requirement = local), f.client, f.source, true, ready::set,
                 discover = { BrowserKernelDiscovery(BrowserKernelUpdate(changed), f.source) }) { Text("Keep trusted local content") } } }
             waitUntil(timeoutMillis = 5000) { onAllNodesWithText("重试").fetchSemanticsNodes().isNotEmpty() }
-            assertFalse(ready.get()); assertEquals(0, f.calls.get())
-            onNodeWithText("继续使用当前版本").performClick()
-            waitUntil(timeoutMillis = 5000) { ready.get() }
+            assertTrue(ready.get()); assertEquals(0, f.calls.get())
+            onNodeWithText("Keep trusted local content").assertIsDisplayed()
             assertEquals(local, BrowserKernelRuntime.binding(local.id)?.requirement)
         }
     }

@@ -66,7 +66,14 @@ internal suspend fun verifyGameTestAccess(appId: String, password: String): Game
 
 /** The website selects a server ID; approval, downloads, engine connection and admission stay native. */
 @Composable
-internal fun GamePortalView(route: LauncherPage.GamePortal, onExit: () -> Unit, onOpenRoom: () -> Unit) {
+internal fun GamePortalView(
+    route: LauncherPage.GamePortal,
+    returningFromRoom: Boolean,
+    retainedInRoom: () -> Boolean,
+    onForgetRoomReturn: () -> Unit,
+    onExit: () -> Unit,
+    onOpenRoom: () -> Unit,
+) {
     val appId = route.appId
     val identity = remember(route) { AccountSession.playtimeIdentityOrNull() }
     val session = identity?.first
@@ -80,14 +87,18 @@ internal fun GamePortalView(route: LauncherPage.GamePortal, onExit: () -> Unit, 
     var failure by remember(route, client) { mutableStateOf<String?>(null) }
     var retry by remember(appId) { mutableIntStateOf(0) }
     val active = launcherPage == route
-    LaunchedEffect(AccountSession.token, AccountSession.loggedIn, active) {
-        if (active && (session == null || !AccountSession.isCurrentSession(session))) onExit()
+    // Observe account changes even when the web surface is hidden behind the room.
+    val validSession = session != null && AccountSession.isCurrentSession(session)
+    LaunchedEffect(validSession, active) {
+        if (!validSession) {
+            if (active) onExit() else onForgetRoomReturn()
+        }
     }
+    if (!validSession || identity == null) return
     LaunchedEffect(route, client, retry) {
-        if (session == null) return@LaunchedEffect
         failure = null
         try {
-            gameInfo = client.game(session.token, appId, route.testAccess)
+            gameInfo = client.game(identity.first.token, appId, route.testAccess)
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (error: GamePortalException) {
             failure = when (error.code) {
@@ -99,11 +110,12 @@ internal fun GamePortalView(route: LauncherPage.GamePortal, onExit: () -> Unit, 
         catch (_: Exception) { failure = "gamePortal.unavailable" }
     }
     val approved = gameInfo
-    if (approved == null || identity == null) {
+    if (approved == null) {
+        if (!active) return
         BackHandler(active, onExit)
         Column(Modifier.fillMaxSize().padding(24.dp).testTag("game-portal-unavailable"),
             verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-            if (failure == null && session != null) UiCircularProgressIndicator()
+            if (failure == null) UiCircularProgressIndicator()
             Text(readI18n(failure ?: "gamePortal.loading"))
             if (failure != null) TextButton(onClick = { retry++ }) { Text(readI18n("browser.refresh")) }
             TextButton(onClick = onExit) { Text(readI18n("gamePortal.back")) }
@@ -113,8 +125,11 @@ internal fun GamePortalView(route: LauncherPage.GamePortal, onExit: () -> Unit, 
 
     val config = koinInject<ConfigIO>()
     val multiplayer = koinInject<MultiplayerPreferences>()
-    PortalExpansionEntry(approved, platformUrl, multiplayer, { config.saveConfig(multiplayer) }, active, onExit) {
-        GamePortalHomepage(approved, platformUrl, route, identity.first, identity.second, config, client, onExit, onOpenRoom, onRefresh = {
+    PortalExpansionEntry(approved, platformUrl, multiplayer, { config.saveConfig(multiplayer) }, active, onExit,
+        requirePreloadConsent = !returningFromRoom) {
+        GamePortalHomepage(approved, platformUrl, route, identity.first, identity.second, config, multiplayer, client,
+            returningFromRoom, retainedInRoom, onExit, onOpenRoom, onRefresh = {
+            onForgetRoomReturn()
             gameInfo = null
             retry++
         })
@@ -129,15 +144,17 @@ internal fun PortalExpansionEntry(
     savePreferences: () -> Unit,
     active: Boolean,
     onDecline: () -> Unit,
+    requirePreloadConsent: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val binding = game.expansionBinding
+    // Keep the content at the same composition site when the browser is suspended.
     if (binding != null && game.expansionSyncEndpoint != null) {
         val gameKey = "$platformUrl/${game.appId}"
         var accepted by remember(gameKey, binding, preferences) {
             mutableStateOf(preferences.acceptedPortalExpansions[gameKey] == binding)
         }
-        if (!accepted) {
+        if (requirePreloadConsent && !accepted) {
             BackHandler(active, onDecline)
             if (active) PortalExpansionConsentDialog(game, onDecline, onAccept = {
                 preferences.acceptedPortalExpansions += gameKey to binding
@@ -158,7 +175,10 @@ private fun GamePortalHomepage(
     session: AccountSessionSnapshot,
     accountId: Long,
     config: ConfigIO,
+    multiplayer: MultiplayerPreferences,
     client: GamePortalClient,
+    returningFromRoom: Boolean,
+    retainedInRoom: () -> Boolean,
     onExit: () -> Unit,
     onOpenRoom: () -> Unit,
     onRefresh: () -> Unit,
@@ -171,9 +191,10 @@ private fun GamePortalHomepage(
     val appKey = resolveAccountAppKey(prefs.appKey)
     val accountApi = resolveAccountApiUrl(prefs.apiUrl)
     val expansionKey = remember(approved) { PortalExpansionKey.from(approved) }
+    val preload = !returningFromRoom && expansionKey != null
 
     var expansion by remember(approved, session, platformUrl, appKey) {
-        mutableStateOf<PortalExpansionState?>(expansionKey?.let { PortalExpansionState.Syncing() })
+        mutableStateOf<PortalExpansionState?>(if (preload) PortalExpansionState.Syncing() else null)
     }
     var syncRetry by remember(approved, session, platformUrl, appKey) { mutableIntStateOf(0) }
     var joinDuringSync by remember(approved, session, syncRetry) { mutableStateOf(false) }
@@ -183,14 +204,17 @@ private fun GamePortalHomepage(
     val controller = remember(approved, session, route, client, accountApi, appKey) {
         GamePortalController(
             approved = approved,
-            currentSession = { launcherPage == route && AccountSession.isCurrentSession(session) &&
-                resolveOpenPlatformUrl() == platformUrl && resolveAccountAppKey(prefs.appKey) == appKey },
+            currentSession = {
+                (launcherPage == route || retainedInRoom()) && AccountSession.isCurrentSession(session) &&
+                    resolveOpenPlatformUrl() == platformUrl && resolveAccountAppKey(prefs.appKey) == appKey &&
+                    resolveAccountApiUrl(prefs.apiUrl) == accountApi
+            },
             refresh = refresh,
             player = { client.player(session.token, appId, approved.portalRevision, route.testAccess) },
             authorize = { client.authorize(session.token, appId, approved.portalRevision, it, route.testAccess) },
             needsConsent = { current ->
                 val expansion = current.expansionBinding
-                if (expansionKey != null) false
+                if (expansionKey != null) multiplayer.acceptedPortalExpansions["$platformUrl/$appId"] != expansion
                 else if (expansion != null) {
                     ExpansionPackages.refresh()
                     ExpansionPackages.installed.none { it.gameAppId == appId && it.binding == expansion }
@@ -211,6 +235,7 @@ private fun GamePortalHomepage(
             onExpansionChanged = {
                 expansion = PortalExpansionState.Failed(PortalExpansionFailure.CHANGED)
             },
+            foreground = { launcherPage == route },
         )
     }
     val browser = remember(controller) { EmbeddedBrowserState(approved.portalUrl, gamePortalBridge = controller) }
@@ -218,15 +243,15 @@ private fun GamePortalHomepage(
         controller.bindEvents(browser::emitPortalEvent)
         onDispose { controller.close() }
     }
-    LaunchedEffect(active) { if (!active) controller.close() }
     val invalidated = (expansion as? PortalExpansionState.Failed)?.reason == PortalExpansionFailure.CHANGED
-    LaunchedEffect(controller, active, syncRetry, invalidated) {
-        if (!active || invalidated || expansionKey == null) return@LaunchedEffect
-        GameSessionController.withPortalContent(controller::isActive) {
+    LaunchedEffect(controller, active, preload, syncRetry, invalidated) {
+        if (!preload || !active || invalidated) return@LaunchedEffect
+        val preloadJob = currentCoroutineContext().job
+        GameSessionController.withPortalContent({ preloadJob.isActive && controller.isInteractive() }) {
             expansion = PortalExpansionState.Syncing()
             var handle: PortalExpansionHandle? = null
             try {
-                val loaded = PortalExpansionSync.load(approved, controller::isActive, refresh) { progress ->
+                val loaded = PortalExpansionSync.load(approved, controller::isInteractive, refresh) { progress ->
                     withContext(Dispatchers.Main.immediate) {
                         expansion = PortalExpansionState.Syncing(progress)
                         if (progress.stage == PortalExpansionStage.RELOADING) repeat(2) { withFrameNanos {} }
@@ -250,11 +275,7 @@ private fun GamePortalHomepage(
             } finally {
                 handle?.let { loaded ->
                     withContext(NonCancellable) {
-                        if ((expansion as? PortalExpansionState.Failed)?.reason == PortalExpansionFailure.CHANGED) {
-                            controller.cancelJoin()
-                        } else {
-                            controller.close()
-                        }
+                        controller.cancelJoin()
                         controller.awaitJoinCleanup()
                         try {
                             loaded.close()
@@ -274,8 +295,9 @@ private fun GamePortalHomepage(
     BrowserPage(
         route, browser, onExit = { controller.close(); onExit() }, clientLogin = null,
         nativeBusy = state.consent != null,
+        checkKernelUpdates = !returningFromRoom,
         topContent = {
-            PortalExpansionStatus(expansion, joinDuringSync = joinDuringSync, onRetry = {
+            PortalExpansionStatus(expansion.takeIf { preload || invalidated }, joinDuringSync = joinDuringSync, onRetry = {
                 if (invalidated) {
                     onRefresh()
                 } else {
@@ -287,7 +309,14 @@ private fun GamePortalHomepage(
         },
     )
 
-    state.consent?.let { consent -> PortalContentConsentDialog(consent) }
+    if (active) state.consent?.let { consent ->
+        PortalContentConsentDialog(consent, onAccept = {
+            consent.game.expansionBinding?.takeIf { expansionKey != null }?.let { binding ->
+                multiplayer.acceptedPortalExpansions += "$platformUrl/$appId" to binding
+                runCatching { config.saveConfig(multiplayer) }.onFailure { portalLogger.warn("Could not save expansion consent", it) }
+            }
+        })
+    }
     val failureAttempt = remember(attempt) { ConnectionFailureAttempt() }
     DisposableEffect(attempt) {
         val release = if (attempt != null) UI.captureConnectionFailures { failureAttempt.report(it) } else null
@@ -315,10 +344,11 @@ private fun GamePortalHomepage(
                     currentFailure = { failureAttempt.failure },
                     revalidate = { controller.validateJoin(attempt) },
                     onOpenRoom = {
-                        // Commit before navigation disposes this browser and invalidates its bridge.
+                        // Clear the join attempt before navigation hides or disposes the browser.
                         opened = true
                         failureAttempt.finish()
                         controller.finished(attempt, true)
+                        expansion = null
                         onOpenRoom()
                     },
                 )
@@ -395,14 +425,14 @@ internal fun PortalJoinStatus(state: GamePortalUiState, message: String, onCance
 }
 
 @Composable
-internal fun PortalContentConsentDialog(consent: PortalContentConsent) {
+internal fun PortalContentConsentDialog(consent: PortalContentConsent, onAccept: () -> Unit = {}) {
     PortalContentConsentDialog(
         game = consent.game,
         description = readI18n(if (consent.required) "gamePortal.expansionConsent" else "gamePortal.artConsent"),
         declineText = readI18n(if (consent.required) "gamePortal.cancel" else "gamePortal.useDefault"),
         acceptText = readI18n("gamePortal.download"),
         onDecline = { consent.decision.complete(false) },
-        onAccept = { consent.decision.complete(true) },
+        onAccept = { onAccept(); consent.decision.complete(true) },
     )
 }
 

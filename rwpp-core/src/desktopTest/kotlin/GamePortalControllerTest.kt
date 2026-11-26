@@ -35,14 +35,36 @@ class GamePortalControllerTest {
     private fun controller(scope: CoroutineScope, readPlayer: suspend () -> JsonObject = { buildJsonObject { put("account_id", "200") } },
                            prepare: suspend (OnlineGame, Boolean) -> Long = { _, useArt -> art = useArt; prepares++; 7 },
                            expansionJoinBlock: () -> String? = { null },
-                           onExpansionChanged: () -> Unit = {}) =
+                           onExpansionChanged: () -> Unit = {},
+                           foreground: () -> Boolean = { true }) =
         GamePortalController(original, { current }, { game }, readPlayer,
             { buildJsonObject { put("code", "a".repeat(64)) } }, { consent }, prepare,
             { cancelledTokens += it }, { cancelNative++ }, scope,
-            expansionJoinBlock = expansionJoinBlock, onExpansionChanged = onExpansionChanged)
+            expansionJoinBlock = expansionJoinBlock, onExpansionChanged = onExpansionChanged, foreground = foreground)
             .also { it.bindEvents { _, data -> events += data } }
 
     private fun join(id: String = "request-one", server: String = "main") = buildJsonObject { put("server_id", server); put("request_id", id) }
+
+    @Test fun keptDocumentCanJoinAgainOnlyAfterReturningFromTheRoom() = runTest {
+        var foreground = true
+        val subject = controller(this, foreground = { foreground })
+        subject.request("joinServer", join())
+        advanceUntilIdle()
+        subject.finished(assertNotNull(subject.state.value.attempt), true)
+
+        foreground = false
+        assertTrue(subject.isActive())
+        assertEquals("portal_in_background", assertFailsWith<GamePortalException> {
+            subject.request("joinServer", join("during-room"))
+        }.code)
+        assertEquals(1, prepares)
+
+        foreground = true
+        assertEquals("joined", subject.request("joinServer", join())["state"]?.jsonPrimitive?.content)
+        subject.request("joinServer", join("next-match"))
+        advanceUntilIdle()
+        assertEquals(2, prepares)
+    }
 
     @Test fun websiteSeesApprovedServerMetadataWithoutSocketAddress() = runTest {
         val subject = controller(this)

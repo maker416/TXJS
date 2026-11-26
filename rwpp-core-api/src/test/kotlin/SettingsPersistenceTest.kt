@@ -30,6 +30,13 @@ class SettingsPersistenceTest {
     }
 
     @Test
+    fun keepingTheGamePortalOpenIsEnabledByDefaultAndCanBeTurnedOff() {
+        assertTrue(decodeSavedConfig(Settings::class, "language = \"zh\"").keepGamePortalInBackground)
+        val disabled = reloadConfig(Settings(keepGamePortalInBackground = false)).apply { migrate() }
+        assertFalse(disabled.keepGamePortalInBackground)
+    }
+
+    @Test
     fun developerAddressesAreDiscardedWhenSettingsAreReloaded() {
         val temporary = "https://session.example.test"
         val account = AccountPreferences(apiUrl = temporary, forumUrl = temporary, lastUsername = "player")
