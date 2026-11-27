@@ -11,11 +11,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import io.github.rwpp.config.ResourceBrowserOrientation
 
-/** Android 临时切换屏幕方向；桌面端提供竖屏视口。null 立即恢复原方向。 */
+/** Android 临时切换屏幕方向。桌面端可在窄窗内为网游保留横向视口。null 立即恢复原方向。 */
 @Composable
 expect fun ResourceBrowserLayout(
     orientation: ResourceBrowserOrientation?,
     modifier: Modifier = Modifier,
+    keepLandscapeViewport: Boolean = false,
     content: @Composable () -> Unit,
 )
 

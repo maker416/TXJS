@@ -165,6 +165,31 @@ class ResourceBrowserOrientationUiTest {
     }
 
     @Test
+    fun desktopGamePortalKeepsLandscapeViewportInTallWindow() = runDesktopComposeUiTest(width = 1280, height = 720) {
+        var narrow by mutableStateOf(true)
+        setContent {
+            TestTheme {
+                ResourceBrowserLayout(
+                    ResourceBrowserOrientation.Landscape,
+                    Modifier.size(if (narrow) 360.dp else 960.dp, 720.dp).testTag("browser-window"),
+                    keepLandscapeViewport = true,
+                ) {
+                    Box(Modifier.fillMaxSize().testTag("viewport"))
+                }
+            }
+        }
+
+        val viewport = onNodeWithTag("viewport")
+        val window = onNodeWithTag("browser-window")
+        val narrowBounds = viewport.fetchSemanticsNode().boundsInRoot
+        assertTrue(narrowBounds.width > narrowBounds.height)
+        assertEquals(window.fetchSemanticsNode().boundsInRoot.width, narrowBounds.width)
+
+        runOnIdle { narrow = false }
+        assertEquals(window.fetchSemanticsNode().boundsInRoot, viewport.fetchSemanticsNode().boundsInRoot)
+    }
+
+    @Test
     fun floatingExitDragsToBothEdgesWithoutClosing() = runDesktopComposeUiTest(width = 720, height = 360) {
         var closed = false
         setContent { TestTheme { ResourceBrowserFloatingExit { closed = true } } }

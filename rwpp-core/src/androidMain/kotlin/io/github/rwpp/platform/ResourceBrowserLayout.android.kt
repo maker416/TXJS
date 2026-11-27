@@ -22,6 +22,7 @@ import io.github.rwpp.config.ResourceBrowserOrientation
 actual fun ResourceBrowserLayout(
     orientation: ResourceBrowserOrientation?,
     modifier: Modifier,
+    keepLandscapeViewport: Boolean,
     content: @Composable () -> Unit,
 ) {
     val activity = LocalContext.current.findBrowserActivity()

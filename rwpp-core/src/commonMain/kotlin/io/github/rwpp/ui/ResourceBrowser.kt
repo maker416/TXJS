@@ -41,6 +41,7 @@ import io.github.rwpp.account.AccountSession
 import io.github.rwpp.account.ForumSsoSession
 import io.github.rwpp.config.AccountPreferences
 import io.github.rwpp.config.ConfigIO
+import io.github.rwpp.config.ResourceBrowserOrientation
 import io.github.rwpp.config.ResourceEndpoints
 import io.github.rwpp.config.Settings
 import io.github.rwpp.config.resolveForumUrl
@@ -104,7 +105,9 @@ internal fun BrowserPage(
     val settings = koinInject<Settings>()
     val game = koinInject<Game>()
     val configIO = koinInject<ConfigIO>()
-    var orientation by remember(settings) { mutableStateOf(settings.resourceBrowserOrientation) }
+    val isGamePortal = page is LauncherPage.GamePortal
+    var preferredOrientation by remember(settings) { mutableStateOf(settings.resourceBrowserOrientation) }
+    val orientation = if (isGamePortal) ResourceBrowserOrientation.Landscape else preferredOrientation
     // 退出动画尚未 dispose 时也要立即恢复方向，以免其他页面暂时留在竖屏。
     val active = launcherPage == page
     if (orientation == null && active) {
@@ -112,7 +115,7 @@ internal fun BrowserPage(
             onSelected = {
                 settings.resourceBrowserOrientation = it
                 configIO.saveConfig(settings)
-                orientation = it
+                preferredOrientation = it
             },
             onDismissRequest = onExit,
         )
@@ -150,6 +153,7 @@ internal fun BrowserPage(
     ResourceBrowserLayout(
         orientation = orientation.takeIf { active || browser.gamePortalBridge != null },
         modifier = Modifier.fillMaxSize(),
+        keepLandscapeViewport = isGamePortal,
     ) {
         Column(Modifier.fillMaxSize()) {
             if (active && orientation == null) topContent()

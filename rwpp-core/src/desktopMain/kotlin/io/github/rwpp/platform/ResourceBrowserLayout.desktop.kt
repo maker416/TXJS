@@ -39,14 +39,17 @@ val LocalDesktopBrowserPageOwner = staticCompositionLocalOf<JDialog?> { null }
 actual fun ResourceBrowserLayout(
     orientation: ResourceBrowserOrientation?,
     modifier: Modifier,
+    keepLandscapeViewport: Boolean,
     content: @Composable () -> Unit,
 ) {
     BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
-        val viewport = if (orientation == ResourceBrowserOrientation.Portrait) {
-            val width = minOf(maxWidth, maxHeight * 9f / 16f)
-            Modifier.size(width, width * 16f / 9f)
-        } else {
-            Modifier.fillMaxSize()
+        val viewport = when {
+            orientation == ResourceBrowserOrientation.Portrait -> {
+                val width = minOf(maxWidth, maxHeight * 9f / 16f)
+                Modifier.size(width, width * 16f / 9f)
+            }
+            keepLandscapeViewport && maxHeight >= maxWidth -> Modifier.size(maxWidth, maxWidth * 9f / 16f)
+            else -> Modifier.fillMaxSize()
         }
         Box(viewport) { content() }
     }
