@@ -199,14 +199,15 @@ private class AndroidGamePortalBrowser(private val context: Context, private val
                     val epoch = dispatcher.epoch()
                     candidate.setDelegate(object : WebExtension.PortDelegate {
                         override fun onPortMessage(message: Any, source: WebExtension.Port) {
-                            if (disposed || port !== source || !dispatcher.trusted(currentURL, true, epoch)) return
+                            val pageURL = currentURL
+                            if (disposed || port !== source || !dispatcher.trusted(pageURL, true, epoch)) return
                             val packet = message as? JSONObject ?: return
                             if (packet.optString("type") == "hello") { source.postMessage(JSONObject().put("type", "init").put("origin", gamePortalOrigin(binding.origin))); return }
                             if (packet.optString("type") != "request") return
                             val request = packet.optJSONObject("payload")?.toString() ?: return
                             if (requests.size >= 32) return
                             val job = scope.launch {
-                                val reply = dispatcher.dispatch(request, currentURL, true, epoch) ?: return@launch
+                                val reply = dispatcher.dispatch(request, pageURL, true, epoch) ?: return@launch
                                 if (!disposed && port === source && dispatcher.trusted(currentURL, true, epoch)) source.postMessage(JSONObject().put("type", "reply").put("payload", JSONObject(reply)))
                             }
                             requests.add(job); job.invokeOnCompletion { requests.remove(job) }

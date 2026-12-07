@@ -42,6 +42,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.compose.rememberAsyncImagePainter
+import io.github.rwpp.game.AnonymousPlayerNames
 import io.github.rwpp.game.GameRoom
 import io.github.rwpp.game.Player
 import io.github.rwpp.platform.themeFontFamily
@@ -262,8 +263,10 @@ internal fun roomPlayerNameFont(): FontFamily? {
 /** Slot images use birth position, independent of the team's current display order. */
 internal fun roomPlayerBackground(style: RoomPlayerSpec, player: Player, room: GameRoom): String =
     sequence {
-        PersonalizedAppearanceController.variantFor(player, PLAYER_SLOT_BACKGROUND_SLOT)?.let { yield(it.image) }
-        PersonalizedAppearanceController.variantFor(player, LEGACY_PLAYER_BACKGROUND_SLOT)?.let { yield(it.image) }
+        if (!AnonymousPlayerNames.isAnonymous(player)) {
+            PersonalizedAppearanceController.variantFor(player, PLAYER_SLOT_BACKGROUND_SLOT)?.let { yield(it.image) }
+            PersonalizedAppearanceController.variantFor(player, LEGACY_PLAYER_BACKGROUND_SLOT)?.let { yield(it.image) }
+        }
         if (!player.isSpectator && player.spawnPoint >= 0) {
             style.slotImages[(player.spawnPoint + 1).toString()]?.let { yield(it) }
         }

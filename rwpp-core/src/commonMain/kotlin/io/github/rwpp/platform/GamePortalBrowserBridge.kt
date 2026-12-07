@@ -18,6 +18,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicLong
 
@@ -81,7 +82,7 @@ internal class GamePortalBrowserDispatcher(private val binding: GamePortalBridge
         val allowedFields = when (method) {
             "getPlayer", "getServers" -> emptySet()
             "authorize" -> setOf("nonce")
-            "joinServer" -> setOf("server_id", "request_id")
+            "joinServer" -> setOf("server_id", "request_id", "anonymous")
             "cancelJoin" -> setOf("request_id")
             else -> return failure("unsupported_method", "Unsupported game portal method")
         }
@@ -92,8 +93,12 @@ internal class GamePortalBrowserDispatcher(private val binding: GamePortalBridge
         }
         val accepted = synchronized(acceptedIDs) { acceptedIDs.size < 1024 && acceptedIDs.add(id) }
         if (!accepted) return failure("duplicate_request", "Duplicate or excessive bridge request")
+        val requestParams = if (method == "joinServer" && "anonymous" !in params &&
+            url.toHttpUrlOrNull()?.queryParameterValues("anonymous")?.singleOrNull() == "1") {
+            JsonObject(params + ("anonymous" to JsonPrimitive(true)))
+        } else params
         val reply = try {
-            val result = binding.request(method, params)
+            val result = binding.request(method, requestParams)
             buildJsonObject { put("v", 1); put("id", id); put("ok", true); put("result", result) }.toString()
         } catch (cancelled: CancellationException) { return null }
         catch (error: GamePortalException) { failure(error.code.takeIf { it.matches(Regex("[a-z0-9_]{1,80}")) } ?: "request_failed", "The game portal request could not be completed") }

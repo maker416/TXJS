@@ -28,6 +28,7 @@ import io.github.rwpp.event.broadcast
 import io.github.rwpp.event.broadcastIn
 import io.github.rwpp.event.events.DisconnectEvent
 import io.github.rwpp.event.events.MapChangedEvent
+import io.github.rwpp.game.AnonymousPlayerNames
 import io.github.rwpp.game.ConnectingPlayer
 import io.github.rwpp.game.Game
 import io.github.rwpp.game.GameRoom
@@ -492,6 +493,7 @@ abstract class AbstractGameRoom  : GameRoom {
                 MatchStartController.trace(attempt, "load")
                 load()
                 check(singlePlayer || isConnecting && GameEngine.B().bX.aW) { "Connection ended during map loading" }
+                AnonymousPlayerNames.observe(this)
             }, {
                 MatchStartController.present(attempt, {
                     check(singlePlayer || isConnecting && GameEngine.B().bX.aW) { "Connection ended before presentation" }

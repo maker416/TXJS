@@ -93,6 +93,16 @@ annotation class RedirectMethod(
     val targetMethod: String,
 )
 
+/** Replaces reads of a field inside one engine method or constructor. */
+@Target(AnnotationTarget.FUNCTION)
+@Retention(AnnotationRetention.SOURCE)
+annotation class RedirectFieldRead(
+    val method: String,
+    val methodDesc: String,
+    val fieldClassName: String,
+    val fieldName: String,
+)
+
 /**
  * 该注解指定多个类实现该接口.
  *

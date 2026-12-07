@@ -41,7 +41,10 @@ function createRWGame(transport) {
       const value = typeof options === 'string' ? { serverId: options } : options;
       if (!own(value) || typeof value.serverId !== 'string') return Promise.reject(Object.assign(new Error('A server ID is required'), { code: 'invalid_server' }));
       if (value.requestId !== undefined && typeof value.requestId !== 'string') return Promise.reject(Object.assign(new Error('Invalid request ID'), { code: 'invalid_request_id' }));
+      const anonymous = value.anonymous;
+      if (anonymous !== undefined && typeof anonymous !== 'boolean') return Promise.reject(Object.assign(new Error('Invalid anonymous option'), { code: 'invalid_anonymous' }));
       const params = { server_id: value.serverId, request_id: value.requestId || identifier() };
+      if (anonymous !== undefined) params.anonymous = anonymous;
       return invoke('joinServer', params).then(joinValue);
     },
     cancelJoin: options => {

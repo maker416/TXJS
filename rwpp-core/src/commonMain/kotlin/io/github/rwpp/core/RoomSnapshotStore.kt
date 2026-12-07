@@ -9,6 +9,7 @@ package io.github.rwpp.core
 
 import androidx.compose.runtime.Immutable
 import io.github.rwpp.app.LauncherVisibility
+import io.github.rwpp.game.AnonymousPlayerNames
 import io.github.rwpp.game.Game
 import io.github.rwpp.game.Player
 import io.github.rwpp.game.map.GameMap
@@ -71,6 +72,7 @@ object RoomSnapshotStore {
         val players = runCatching { room.getPlayers() }.getOrDefault(emptyList())
             .distinctBy { System.identityHashCode(it) }
             .sortedBy { it.team }
+        if (AnonymousPlayerNames.enabled) AnonymousPlayerNames.observe(room, players, room.localPlayer)
         _snapshot.value = RoomSnapshot(
             players = players,
             selectedMap = runCatching { room.selectedMap }.getOrNull(),

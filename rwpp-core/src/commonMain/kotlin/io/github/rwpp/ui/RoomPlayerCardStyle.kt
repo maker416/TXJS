@@ -39,6 +39,7 @@ import io.github.rwpp.coil.AccountAvatar
 import io.github.rwpp.config.Settings
 import io.github.rwpp.core.ListDetectorPlayers
 import io.github.rwpp.core.RoomSnapshotStore
+import io.github.rwpp.game.AnonymousPlayerNames
 import io.github.rwpp.game.ConnectingPlayer
 import io.github.rwpp.game.GameRoom
 import io.github.rwpp.game.Player
@@ -116,8 +117,9 @@ internal fun RowScope.RoomPlayerCardBody(
     sizing: RoomPlayerSizingSpec = RoomPlayerSizingSpec(),
     cells: @Composable RowScope.() -> Unit,
 ) {
-    val badges = io.github.rwpp.theme.PersonalizedAppearanceController.variantFor(player, "room.player.badges")
-    val personalInfo = io.github.rwpp.theme.PersonalizedAppearanceController.variantFor(player, "room.player.info")
+    val anonymous = AnonymousPlayerNames.isAnonymous(player)
+    val badges = if (anonymous) null else io.github.rwpp.theme.PersonalizedAppearanceController.variantFor(player, "room.player.badges")
+    val personalInfo = if (anonymous) null else io.github.rwpp.theme.PersonalizedAppearanceController.variantFor(player, "room.player.info")
     if (!card.enabled && !card.avatar.enabled && badges == null && personalInfo == null) {
         cells()
         return
@@ -145,16 +147,16 @@ internal fun RowScope.RoomPlayerCardBody(
                 val theme = ArtThemeController.activeTheme
                 val file = remember(theme, content.avatarImage) { roomThemeAsset(content.avatarImage) }
                 val shopTheme = OfficialShopArt.theme
-                val worn = PersonalizedAppearanceController.shopOutfit(player, room)
+                val worn = if (anonymous) emptyMap() else PersonalizedAppearanceController.shopOutfit(player, room)
                 val shopFrame = OfficialShopArt.variant(worn, "room.player.frame")?.avatarFrameImage.orEmpty()
-                val personalFrame = PersonalizedAppearanceController.variantFor(player, "room.player.frame")?.avatarFrameImage.orEmpty()
+                val personalFrame = if (anonymous) "" else PersonalizedAppearanceController.variantFor(player, "room.player.frame")?.avatarFrameImage.orEmpty()
                 val frame = remember(theme, avatar.frameImage, shopFrame, shopTheme, personalFrame) {
                     roomThemeAsset(shopFrame, shopTheme) ?: roomThemeAsset(personalFrame, theme)
                         ?: roomThemeAsset(avatar.frameImage, theme)
                 }
                 var loaded by remember(theme, file) { mutableStateOf(false) }
                 var frameLoaded by remember(theme, frame) { mutableStateOf(false) }
-                val accountAvatar = roomPlayerAccountAvatar(player, room)
+                val accountAvatar = if (anonymous) null else roomPlayerAccountAvatar(player, room)
                 val portraitShape = if (frameLoaded) CircleShape else shape
                 Box(
                     Modifier.size(size).testTag("room-player-avatar-$slot"),

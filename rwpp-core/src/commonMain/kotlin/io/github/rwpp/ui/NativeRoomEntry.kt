@@ -16,6 +16,7 @@ import io.github.rwpp.config.resolveAccountAppKey
 import io.github.rwpp.core.*
 import io.github.rwpp.event.broadcastIn
 import io.github.rwpp.event.events.JoinGameEvent
+import io.github.rwpp.game.AnonymousPlayerNames
 import io.github.rwpp.game.Game
 import io.github.rwpp.i18n.readI18n
 import io.github.rwpp.logger
@@ -34,6 +35,7 @@ internal data class NativeRoomEntry(
     val hostTransferMods: Boolean = false,
     val onlineGame: OnlineGameJoinRequest? = null,
     val returnPage: LauncherPage = LauncherPage.Multiplayer,
+    val anonymous: Boolean = false,
 )
 
 /** Navigation may immediately cancel the page's loading job. Finish the synchronous commit on Main. */
@@ -178,6 +180,9 @@ internal suspend fun LoadingContext.joinNativeRoom(
 
                     game.setUserName(userName)
                     configIO.setGameConfig("lastNetworkIP", address)
+                    if (request.anonymous) {
+                        AnonymousPlayerNames.begin(game.gameRoom) { !ListDetectorPlayers.hasDetectorMarker(it) }
+                    }
 
                     suspend fun connectAndConfirmAdmission(): Result<String> {
                         val result = PersonalizedAppearanceController.withTestIdentity(testIdentity) {
@@ -219,6 +224,7 @@ internal suspend fun LoadingContext.joinNativeRoom(
                         val accepted = commitNativeRoomEntry(
                             isCurrent = isCurrent,
                             prepare = {
+                                if (request.anonymous) AnonymousPlayerNames.observe(game.gameRoom)
                                 RoomIdentityController.onJoiningRoom(address, capturedRoomDescription, quickHost = hostSession)
                                 onlineGameThemeToken?.let { io.github.rwpp.theme.OnlineGameThemeController.onRoomOpened(it) }
                                 expansionToken?.let { io.github.rwpp.content.ExpansionContentController.onRoomOpened(it) }
@@ -253,6 +259,7 @@ internal suspend fun LoadingContext.joinNativeRoom(
                             }
                         }
                     } finally {
+                        if (request.anonymous && !opened) AnonymousPlayerNames.clear()
                         if (hostSession && !opened) ModSyncController.discardPreparedHostSession()
                         directReservation?.close()
                         directResume?.close()

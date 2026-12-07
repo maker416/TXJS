@@ -26,6 +26,7 @@ import io.github.rwpp.core.ListDetectorPlayers
 import io.github.rwpp.event.EventPriority
 import io.github.rwpp.event.GlobalEventChannel
 import io.github.rwpp.event.events.DisconnectEvent
+import io.github.rwpp.game.AnonymousPlayerNames
 import io.github.rwpp.game.Game
 import io.github.rwpp.game.Player
 import io.github.rwpp.net.ConnectionFailure
@@ -203,12 +204,12 @@ object UI : Initialization, IUserInterface {
                                 fontWeight = FontWeight.Bold
                             )
                         ) {
-                            append("$sender: ")
+                            append("${AnonymousPlayerNames.displayName(sender)}: ")
                         }
                     }
 
                     withStyle(style = SpanStyle(color = Color.White)) {
-                        append(message)
+                        append(if (sender.isBlank()) AnonymousPlayerNames.displayText(message) else message)
                     }
 
                     append("\n")
@@ -233,6 +234,7 @@ object UI : Initialization, IUserInterface {
 
     override fun init() {
         GlobalEventChannel.filter(DisconnectEvent::class).subscribeAlways(Dispatchers.Main.immediate, priority = EventPriority.MONITOR) {
+            AnonymousPlayerNames.clear()
             chatMessages = AnnotatedString("")
         }
     }

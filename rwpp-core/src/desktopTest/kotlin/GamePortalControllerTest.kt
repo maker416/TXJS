@@ -43,7 +43,11 @@ class GamePortalControllerTest {
             expansionJoinBlock = expansionJoinBlock, onExpansionChanged = onExpansionChanged, foreground = foreground)
             .also { it.bindEvents { _, data -> events += data } }
 
-    private fun join(id: String = "request-one", server: String = "main") = buildJsonObject { put("server_id", server); put("request_id", id) }
+    private fun join(id: String = "request-one", server: String = "main", anonymous: JsonElement? = null) = buildJsonObject {
+        put("server_id", server)
+        put("request_id", id)
+        anonymous?.let { put("anonymous", it) }
+    }
 
     @Test fun keptDocumentCanJoinAgainOnlyAfterReturningFromTheRoom() = runTest {
         var foreground = true
@@ -173,13 +177,45 @@ class GamePortalControllerTest {
         val subject = controller(this)
         subject.request("joinServer", join())
         advanceUntilIdle()
-        assertEquals("joining", subject.request("joinServer", join())["state"]!!.jsonPrimitive.content)
+        assertFalse(assertNotNull(subject.state.value.attempt).anonymous)
+        assertEquals("joining", subject.request("joinServer", join(anonymous = JsonPrimitive(false)))["state"]!!.jsonPrimitive.content)
         assertEquals(1, prepares)
         val attempt = assertNotNull(subject.state.value.attempt)
         subject.finished(attempt, true)
         assertEquals("joined", subject.request("joinServer", join())["state"]!!.jsonPrimitive.content)
         assertEquals(1, prepares)
         assertFailsWith<GamePortalException> { subject.request("joinServer", join(server = "foreign")) }
+    }
+
+    @Test fun anonymousJoinRequiresBooleanAndBindsModeToRequestId() = runTest {
+        val subject = controller(this)
+        for (invalid in listOf(JsonPrimitive("true"), JsonPrimitive(1), JsonNull)) {
+            assertEquals("invalid_anonymous", assertFailsWith<GamePortalException> {
+                subject.request("joinServer", join(anonymous = invalid))
+            }.code)
+        }
+        assertNull(subject.state.value.attempt)
+
+        val anonymousJoin = join(anonymous = JsonPrimitive(true))
+        subject.request("joinServer", anonymousJoin)
+        advanceUntilIdle()
+        val attempt = assertNotNull(subject.state.value.attempt)
+        assertTrue(attempt.anonymous)
+        assertEquals("joining", subject.request("joinServer", anonymousJoin)["state"]?.jsonPrimitive?.content)
+        assertEquals("join_request_mismatch", assertFailsWith<GamePortalException> {
+            subject.request("joinServer", join())
+        }.code)
+
+        subject.finished(attempt, success = true)
+        assertEquals("joined", subject.request("joinServer", anonymousJoin)["state"]?.jsonPrimitive?.content)
+        assertEquals("join_request_mismatch", assertFailsWith<GamePortalException> {
+            subject.request("joinServer", join(anonymous = JsonPrimitive(false)))
+        }.code)
+
+        subject.request("joinServer", join(id = "next-request"))
+        advanceUntilIdle()
+        assertFalse(assertNotNull(subject.state.value.attempt).anonymous)
+        assertEquals(2, prepares)
     }
 
     @Test fun joiningDuringExpansionSyncReturnsTerminalReceiptAndNeverQueuesAdmission() = runTest {

@@ -61,6 +61,24 @@ test('join events use camelCase, unsubscribe works, disconnect rejects pending r
   await assert.rejects(p.page.rwGame.getServers(), /unavailable/);
 });
 
+test('join forwards an explicit anonymous boolean and rejects invalid values before dispatch', async () => {
+  const p = fixture(); p.receive({ type: 'init', origin: 'https://game.example' });
+  const initialCount = p.sent.length;
+  for (const anonymous of ['true', 1, null]) {
+    await assert.rejects(p.page.rwGame.joinServer({ serverId: 's-1', anonymous }), { code: 'invalid_anonymous' });
+  }
+  assert.equal(p.sent.length, initialCount);
+  for (const anonymous of [true, false]) {
+    const result = p.page.rwGame.joinServer({ serverId: 's-1', requestId: 'r-1', anonymous });
+    await new Promise(resolve => setImmediate(resolve));
+    const envelope = p.sent.at(-1).payload;
+    assert.equal(envelope.method, 'joinServer');
+    assert.equal(envelope.params.anonymous, anonymous);
+    p.receive({ type: 'reply', payload: { v: 1, id: envelope.id, ok: true, result: { state: 'preparing' } } });
+    assert.equal((await result).state, 'preparing');
+  }
+});
+
 test('desktop injected SDK has valid syntax, only installs in main frame, and uses the dedicated router', async () => {
   const nativeSource = fs.readFileSync(path.join(__dirname, '../../desktopMain/kotlin/io/github/rwpp/platform/GamePortalBrowser.desktop.kt'), 'utf8');
   const injection = nativeSource.split('internal fun gamePortalDesktopInjection(): String = """')[1].split('""".trimIndent()')[0].replace('${GamePortalBrowserSDK.source}', sdk);
@@ -71,6 +89,8 @@ test('desktop injected SDK has valid syntax, only installs in main frame, and us
   const player = await window.rwGame.getPlayer();
   assert.deepEqual(JSON.parse(JSON.stringify(player)),{accountId:'101',nickname:'native'});
   assert.equal(records[0].method,'getPlayer'); assert.deepEqual(events,['rwGameReady']);
+  await window.rwGame.joinServer({ serverId: 's-1', requestId: 'r-1', anonymous: true });
+  assert.deepEqual(records[1].params, { server_id: 's-1', request_id: 'r-1', anonymous: true });
   const frame = { top: {} };
   vm.runInNewContext(injection,{window:frame}); assert.equal(frame.rwGame,undefined);
 });

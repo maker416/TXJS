@@ -10,6 +10,7 @@ package io.github.rwpp.inject.runtime
 import io.github.rwpp.inject.GameLibraries
 import io.github.rwpp.inject.InjectMode
 import io.github.rwpp.inject.PathType
+import io.github.rwpp.inject.RedirectFieldReadInfo
 import javassist.*
 import javassist.bytecode.Bytecode
 import javassist.bytecode.ConstPool
@@ -19,6 +20,20 @@ import javassist.expr.ExprEditor
 import javassist.expr.MethodCall
 
 object InjectApi {
+    fun redirectFieldRead(info: RedirectFieldReadInfo) {
+        val pool = GameLibraries.includes.first().classTree.defPool
+        val behavior = pool.get(info.className).getBehavior(info.method, info.methodDesc)
+        val field = pool.get(info.fieldClassName).getDeclaredField(info.fieldName)
+        // The converter only needs the binary name. Android's app code may be in DEX, outside this class pool.
+        val hookClass = pool.getOrNull(info.hookClassName) ?: ClassPool(false).makeClass(info.hookClassName)
+        behavior.instrument(CodeConverter().apply {
+            replaceFieldRead(field, hookClass, info.hookMethod)
+        })
+    }
+
+    internal fun CtClass.getBehavior(name: String, descriptor: String): CtBehavior =
+        if (name == "<init>") getConstructor(descriptor) else getMethod(name, descriptor)
+
     fun redirectClassName(classMap: ClassMap) {
         GameLibraries.includes.first().classTree.allClasses.forEach { clazz ->
             classMap.entries.forEach {

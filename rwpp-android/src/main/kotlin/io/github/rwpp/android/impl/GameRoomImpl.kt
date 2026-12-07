@@ -27,6 +27,7 @@ import io.github.rwpp.event.broadcastIn
 import io.github.rwpp.event.events.DisconnectEvent
 import io.github.rwpp.event.events.MapChangedEvent
 import io.github.rwpp.event.events.PlayerJoinEvent
+import io.github.rwpp.game.AnonymousPlayerNames
 import io.github.rwpp.game.ConnectingPlayer
 import io.github.rwpp.game.GameRoom
 import io.github.rwpp.game.GameStartSafety
@@ -675,6 +676,7 @@ class GameRoomImpl(private val game: GameImpl) : GameRoom {
                 MultiplayerBattleroomActivity.startGameCommon()
                 check(t.bI != null && t.bI.X) { "Map loading did not complete" }
                 check(isSinglePlayerGame || isConnecting && t.bU.aY) { "Connection ended during map loading" }
+                AnonymousPlayerNames.observe(this)
                 t.bU.bf = true
             }, {
                 val t = GameEngine.t()

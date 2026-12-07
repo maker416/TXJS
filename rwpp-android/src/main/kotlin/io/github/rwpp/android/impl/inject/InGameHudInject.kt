@@ -23,6 +23,7 @@ import io.github.rwpp.inject.SetInterfaceOn
 import io.github.rwpp.inject.Inject
 import io.github.rwpp.inject.InjectClass
 import io.github.rwpp.inject.InjectMode
+import io.github.rwpp.inject.RedirectFieldRead
 import io.github.rwpp.inject.InterruptResult
 
 private typealias AssistHud = com.corrodinggames.rts.gameFramework.f.a
@@ -30,6 +31,10 @@ private typealias AssistHud = com.corrodinggames.rts.gameFramework.f.a
 /** 借用原版 HUD 的布局坐标、点击区域登记和 release 事件；不挂额外 View/Compose 层。 */
 @InjectClass(AssistHud::class)
 object InGameHudInject {
+    @JvmStatic
+    @RedirectFieldRead("a", "(Lcom/corrodinggames/rts/game/p;)Ljava/lang/String;", enginePlayerClass, "w")
+    fun anonymousPlayerLabel(owner: Any): String? = anonymousEnginePlayerName(owner)
+
     private val settings by lazy { appKoin.get<Settings>() }
     private val game by lazy { appKoin.get<Game>() }
     private var labelLanguage: String? = null

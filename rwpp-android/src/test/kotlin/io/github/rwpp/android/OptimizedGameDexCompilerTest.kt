@@ -10,6 +10,9 @@ package io.github.rwpp.android
 import com.android.dex.Dex
 import io.github.rwpp.inject.GameLibraries
 import io.github.rwpp.inject.runtime.Builder
+import javassist.expr.ExprEditor
+import javassist.expr.FieldAccess
+import javassist.expr.MethodCall
 import java.io.File
 import java.nio.file.Files
 import kotlin.test.Test
@@ -64,6 +67,7 @@ class OptimizedGameDexCompilerTest {
             Builder.rootInfo = File("build/generated/config.toml").reader().use { Builder.loadConfig(it) }
             assertTrue(Builder.rootInfo!!.injectInfos.isNotEmpty())
             Builder.applyConfig()
+            assertAnonymousDisplayHooks(library)
             val injectedJar = File(directory, "injected.jar")
             Builder.buildJar(injectedJar, library.classTree.allClasses, library.lib)
             val optimized = File(directory, "injected.dex")
@@ -81,6 +85,35 @@ class OptimizedGameDexCompilerTest {
             Builder.rootInfo = previousRoot
             GameLibraries.includes.clear()
             GameLibraries.includes.addAll(previousLibraries)
+        }
+    }
+
+    private fun assertAnonymousDisplayHooks(library: GameLibraries) {
+        val hooks = Builder.rootInfo!!.redirectFieldReadInfos.filter {
+            it.hookClassName.startsWith("io.github.rwpp.android.impl.inject.Anonymous") ||
+                it.hookMethod in setOf("anonymousPlayerLabel", "anonymousPlayerListName")
+        }
+        assertEquals(10, hooks.size)
+        val pool = library.classTree.defPool
+        hooks.forEach { hook ->
+            val target = pool.get(hook.className)
+            val behavior = if (hook.method == "<init>") target.getConstructor(hook.methodDesc)
+            else target.getMethod(hook.method, hook.methodDesc)
+            var remainingFieldReads = 0
+            var hookCalls = 0
+            behavior.instrument(object : ExprEditor() {
+                override fun edit(access: FieldAccess) {
+                    if (access.isReader && access.className == hook.fieldClassName && access.fieldName == hook.fieldName) {
+                        remainingFieldReads++
+                    }
+                }
+
+                override fun edit(call: MethodCall) {
+                    if (call.className == hook.hookClassName && call.methodName == hook.hookMethod) hookCalls++
+                }
+            })
+            assertEquals(0, remainingFieldReads, hook.signature())
+            assertTrue(hookCalls > 0, hook.signature())
         }
     }
 

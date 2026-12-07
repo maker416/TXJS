@@ -25,6 +25,7 @@ class MainProcessor(
     val setInterfaceOnInfos = mutableSetOf<SetInterfaceOnInfo>()
     val redirectToInfos = mutableSetOf<RedirectToInfo>()
     val redirectMethodInfos = mutableSetOf<RedirectMethodInfo>()
+    val redirectFieldReadInfos = mutableSetOf<RedirectFieldReadInfo>()
 
     override fun process(resolver: Resolver): List<KSAnnotated> {
         MainProcessor.logger = logger
@@ -128,6 +129,7 @@ class MainProcessor(
                 setInterfaceOnInfos,
                 redirectToInfos,
                 redirectMethodInfos,
+                redirectFieldReadInfos,
             )
             Builder.saveConfig(Builder.rootInfo!!, Builder.configFile)
         }
@@ -164,7 +166,9 @@ class MainProcessor(
         clazz.declarations.forEach { declaration ->
             if (declaration is KSFunctionDeclaration) {
                 declaration.annotations.filter {
-                    it.shortName.asString() in listOf(Inject::class.simpleName, RedirectMethod::class.simpleName)
+                    it.shortName.asString() in listOf(
+                        Inject::class.simpleName, RedirectMethod::class.simpleName, RedirectFieldRead::class.simpleName,
+                    )
                 }.sortedBy {
                     if (it.shortName.asString() == RedirectMethod::class.simpleName) 0 else 1
                 }.forEach { annotation ->
@@ -205,6 +209,27 @@ class MainProcessor(
                     }
 
                     when (annotation.shortName.asString()) {
+                        RedirectFieldRead::class.simpleName -> {
+                            val methodDesc = annotation.arguments[1].value as String
+                            val fieldClassName = annotation.arguments[2].value as String
+                            val fieldName = annotation.arguments[3].value as String
+                            val target = classPool[injectClassName]
+                            if (methodName == "<init>") target.getConstructor(methodDesc)
+                            else target.getMethod(methodName, methodDesc)
+                            val field = classPool[fieldClassName].getDeclaredField(fieldName)
+                            val returnType = transformClass(declaration.returnType!!.resolve().expanded().declaration.qualifiedName!!.asString())
+                            require(receiver == null && args.singleOrNull()?.name == "java.lang.Object" &&
+                                    returnType == field.type.name && declaration.annotations.any {
+                                        it.annotationType.resolve().declaration.qualifiedName?.asString() == "kotlin.jvm.JvmStatic"
+                                    }) {
+                                "Field read hook ${declaration.simpleName.asString()} must be @JvmStatic and take Any, returning ${field.type.name}"
+                            }
+                            redirectFieldReadInfos.add(RedirectFieldReadInfo(
+                                injectClassName, methodName, methodDesc, fieldClassName, fieldName,
+                                clazz.qualifiedName!!.asString(), declaration.simpleName.asString(),
+                            ))
+                        }
+
                         RedirectMethod::class.simpleName -> {
                             val method = classPool[injectClassName].getMethod(methodName, annotation.arguments[1].value as String)
                             val targetClassName = annotation.arguments[2].value as String

@@ -160,6 +160,7 @@ object Builder {
             .associateBy(InjectInfo::signature)
         val redirectToInfos = rootInfo!!.redirectToInfos.associateBy { it.from }
         val redirectMethodInfos = rootInfo!!.redirectMethodInfos.associateBy(RedirectMethodInfo::signature)
+        val redirectFieldReadInfos = rootInfo!!.redirectFieldReadInfos.associateBy(RedirectFieldReadInfo::signature)
 
         otherRootInfo.let { root ->
             root.injectInfos.forEach {
@@ -177,12 +178,16 @@ object Builder {
                     throw IllegalArgumentException("redirectMethodInfo signature: ${it.signature()} is already exists")
                 }
             }
+            root.redirectFieldReadInfos.forEach {
+                require(it.signature() !in redirectFieldReadInfos) { "Duplicate field read redirect: ${it.signature()}" }
+            }
         }
 
         rootInfo = rootInfo!!.copy(
             injectInfos = rootInfo!!.injectInfos + otherRootInfo.injectInfos,
             redirectToInfos = rootInfo!!.redirectToInfos + otherRootInfo.redirectToInfos,
             redirectMethodInfos = rootInfo!!.redirectMethodInfos + otherRootInfo.redirectMethodInfos,
+            redirectFieldReadInfos = rootInfo!!.redirectFieldReadInfos + otherRootInfo.redirectFieldReadInfos,
             setInterfaceOnInfos = rootInfo!!.setInterfaceOnInfos + otherRootInfo.setInterfaceOnInfos
         )
     }
@@ -197,6 +202,8 @@ object Builder {
                 logger?.info("Redirect ${info.from} to ${info.to}")
             }
             InjectApi.redirectClassName(classMap)
+
+            root.redirectFieldReadInfos.forEach(InjectApi::redirectFieldRead)
 
             // RedirectMethod 必须先于 Inject 应用：InsertBefore 会把原方法体复制为
             // __original__<method> 并把原方法改写为跳板；若先做 Inject，redirect 在

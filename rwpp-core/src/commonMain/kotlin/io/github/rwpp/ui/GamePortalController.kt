@@ -23,7 +23,7 @@ internal class PortalContentConsent(val game: OnlineGame, val required: Boolean)
     val decision = CompletableDeferred<Boolean>()
 }
 
-internal class PortalJoinAttempt(val requestId: String, val serverId: String, val document: Long) {
+internal class PortalJoinAttempt(val requestId: String, val serverId: String, val document: Long, val anonymous: Boolean = false) {
     var preparingJob: Job? = null
     var nativeJob: Job? = null
     var ready: OnlineGameJoinRequest? = null
@@ -66,7 +66,7 @@ internal class GamePortalController(
     private var cleanup: Job? = null
     private var emit: (String, JsonObject) -> Unit = { _, _ -> }
     private val expansionKey = PortalExpansionKey.from(approved)
-    private data class Receipt(val serverId: String, val state: String, val message: String? = null)
+    private data class Receipt(val serverId: String, val anonymous: Boolean, val state: String, val message: String? = null)
     private val receipts = LinkedHashMap<Pair<Long, String>, Receipt>()
     private val mutable = MutableStateFlow(GamePortalUiState())
     val state: StateFlow<GamePortalUiState> = mutable
@@ -127,7 +127,7 @@ internal class GamePortalController(
                 cancelJoin()
                 cleanup?.join()
                 checkActive()
-                (receipts[attempt.document to id] ?: Receipt(attempt.serverId, "cancelled")).json(id)
+                (receipts[attempt.document to id] ?: Receipt(attempt.serverId, attempt.anonymous, "cancelled")).json(id)
             }
             else -> throw GamePortalException("unsupported_method")
         }
@@ -137,18 +137,23 @@ internal class GamePortalController(
         val serverId = params.text("server_id").orEmpty()
         val requestId = if ("request_id" in params) params.text("request_id") ?: throw GamePortalException("invalid_request")
             else UUID.randomUUID().toString()
+        val anonymous = when (params["anonymous"]) {
+            null, JsonPrimitive(false) -> false
+            JsonPrimitive(true) -> true
+            else -> throw GamePortalException("invalid_anonymous")
+        }
         if (!serverId.matches(Regex("[A-Za-z0-9_-]{1,128}")) || !requestId.matches(Regex("[A-Za-z0-9_-]{1,128}"))) {
             throw GamePortalException("invalid_request")
         }
         val key = document.get() to requestId
         receipts[key]?.let { receipt ->
-            if (receipt.serverId != serverId) throw GamePortalException("join_request_mismatch")
+            if (receipt.serverId != serverId || receipt.anonymous != anonymous) throw GamePortalException("join_request_mismatch")
             return receipt.json(requestId)
         }
         if (mutable.value.attempt != null) throw GamePortalException("join_in_progress")
         receipts.keys.removeAll { it.first != document.get() }
         if (receipts.size >= 256) throw GamePortalException("too_many_requests")
-        val attempt = PortalJoinAttempt(requestId, serverId, document.get())
+        val attempt = PortalJoinAttempt(requestId, serverId, document.get(), anonymous)
         expansionJoinBlock()?.let { reason ->
             onExpansionJoinBlocked(reason)
             event(attempt, "failed", reason)
@@ -242,7 +247,7 @@ internal class GamePortalController(
         attempt.preparingJob?.cancel()
         attempt.nativeJob?.cancel()
         cancelNative()
-        receipts[attempt.document to attempt.requestId] = Receipt(attempt.serverId, "cancelling")
+        receipts[attempt.document to attempt.requestId] = Receipt(attempt.serverId, attempt.anonymous, "cancelling")
         cleanup = scope.launch(NonCancellable) {
             try {
                 attempt.preparingJob?.join()
@@ -271,7 +276,7 @@ internal class GamePortalController(
     }
 
     private fun event(attempt: PortalJoinAttempt, status: String, message: String? = null) {
-        receipts[attempt.document to attempt.requestId] = Receipt(attempt.serverId, status, message)
+        receipts[attempt.document to attempt.requestId] = Receipt(attempt.serverId, attempt.anonymous, status, message)
         if (!isActive() || attempt.document != document.get()) return
         emit("joinStateChanged", buildJsonObject {
             put("request_id", attempt.requestId); put("server_id", attempt.serverId); put("state", status)

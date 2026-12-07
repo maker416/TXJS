@@ -15,6 +15,7 @@ data class RootInfo(
     val setInterfaceOnInfos: Set<SetInterfaceOnInfo> = emptySet(),
     val redirectToInfos: Set<RedirectToInfo> = emptySet(),
     val redirectMethodInfos: Set<RedirectMethodInfo> = emptySet(),
+    val redirectFieldReadInfos: Set<RedirectFieldReadInfo> = emptySet(),
 )
 
 @Serializable
@@ -59,6 +60,19 @@ data class RedirectMethodInfo(
     val pathType: PathType
 ) {
     fun signature() = "$className.$method$methodDesc:$targetClassName.$targetMethod$targetMethodDesc"
+}
+
+@Serializable
+data class RedirectFieldReadInfo(
+    val className: String,
+    val method: String,
+    val methodDesc: String,
+    val fieldClassName: String,
+    val fieldName: String,
+    val hookClassName: String,
+    val hookMethod: String,
+) {
+    fun signature() = "$className.$method$methodDesc:$fieldClassName.$fieldName"
 }
 
 enum class PathType {

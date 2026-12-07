@@ -12,6 +12,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlin.test.Test
@@ -26,11 +27,13 @@ class GamePortalBrowserBridgeTest {
         var active = true
         var calls = 0
         var changes = 0
+        var received: JsonObject? = null
         var block: CompletableDeferred<Unit>? = null
         override fun isActive() = active
         override fun onDocumentChanged() { changes++ }
         override suspend fun request(method: String, params: JsonObject): JsonObject {
             calls++; block?.await()
+            received = params
             return buildJsonObject { put("account_id", "101"); put("nickname", "玩家") }
         }
     }
@@ -72,5 +75,55 @@ class GamePortalBrowserBridgeTest {
         }
         assertEquals(0, binding.calls)
         dispatcher.revoke(); assertNull(dispatcher.dispatch(request, "https://game.example/", true, epoch))
+    }
+
+    @Test fun anonymousJoinOptionReachesNativeBinding() = runTest {
+        val binding = Binding()
+        val dispatcher = GamePortalBrowserDispatcher(binding)
+        val url = "https://game.example/"
+        val epoch = dispatcher.beginDocument(url)
+        val payload = """{"v":1,"id":"r-1","method":"joinServer","params":{"server_id":"server","anonymous":true}}"""
+
+        assertTrue(dispatcher.dispatch(payload, url, true, epoch)!!.contains("\"ok\":true"))
+        assertEquals(JsonPrimitive(true), binding.received?.get("anonymous"))
+    }
+
+    @Test fun trustedPageQueryCanOptLegacyJoinIntoAnonymousMode() = runTest {
+        val binding = Binding()
+        val dispatcher = GamePortalBrowserDispatcher(binding)
+        val url = "https://game.example/portal?mode=rooms&anonymous=1#list"
+        val epoch = dispatcher.beginDocument(url)
+        val legacyJoin = """{"v":1,"id":"join-1","method":"joinServer","params":{"server_id":"server"}}"""
+
+        assertNull(dispatcher.dispatch(legacyJoin, "https://other.example/?anonymous=1", true, epoch))
+        assertNull(dispatcher.dispatch(legacyJoin, url, false, epoch))
+        assertEquals(0, binding.calls)
+
+        assertTrue(dispatcher.dispatch(legacyJoin, url, true, epoch)!!.contains("\"ok\":true"))
+        assertEquals(JsonPrimitive(true), binding.received?.get("anonymous"))
+
+        assertTrue(dispatcher.dispatch(request, url, true, epoch)!!.contains("\"ok\":true"))
+        assertEquals(buildJsonObject {}, binding.received)
+
+        val explicitFalse = """{"v":1,"id":"join-2","method":"joinServer","params":{"server_id":"server","anonymous":false}}"""
+        assertTrue(dispatcher.dispatch(explicitFalse, url, true, epoch)!!.contains("\"ok\":true"))
+        assertEquals(JsonPrimitive(false), binding.received?.get("anonymous"))
+    }
+
+    @Test fun queryMustHaveExactlyOneAnonymousValueEqualToOne() = runTest {
+        val binding = Binding()
+        val dispatcher = GamePortalBrowserDispatcher(binding)
+        val fragmentsAndQueries = listOf(
+            "", "?anonymous=0", "?anonymous=true", "?anonymous", "?anonymous=1&anonymous=1",
+            "?anonymous=1&%61nonymous=0", "?other=anonymous%3D1", "#/rooms?anonymous=1",
+        )
+        for (ending in fragmentsAndQueries) {
+            val url = "https://game.example/portal$ending"
+            val epoch = dispatcher.beginDocument(url)
+            val payload = """{"v":1,"id":"join-1","method":"joinServer","params":{"server_id":"server"}}"""
+
+            assertTrue(dispatcher.dispatch(payload, url, true, epoch)!!.contains("\"ok\":true"))
+            assertEquals(buildJsonObject { put("server_id", "server") }, binding.received, url)
+        }
     }
 }

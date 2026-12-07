@@ -23,7 +23,11 @@
         let safe;
         try {
           if (typeof arg === 'string' || arg === undefined) safe = arg;
-          else if (arg && typeof arg === 'object') safe = method === 'authorize' ? { nonce: arg.nonce } : { serverId: arg.serverId, requestId: arg.requestId };
+          else if (arg && typeof arg === 'object') {
+            if (method === 'authorize') safe = { nonce: arg.nonce };
+            else if (method === 'joinServer') safe = { serverId: arg.serverId, requestId: arg.requestId, anonymous: arg.anonymous };
+            else safe = { requestId: arg.requestId };
+          }
           Promise.resolve(api[method](safe)).then(value => resolve(cloneInto(value, page)), error => {
             const failure = new page.Error(error?.message || 'Portal request failed'); failure.code = error?.code || 'request_failed'; reject(failure);
           });

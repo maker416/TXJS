@@ -416,12 +416,12 @@ fun MultiplayerRoomView(isSandboxGame: Boolean = false, onExit: () -> Unit) {
         onViewProfile = { player ->
             selectedPlayer = player
             playerOverrideVisible = false
-            playerCardVisible = true
+            playerCardVisible = !AnonymousPlayerNames.isAnonymous(player)
         },
     )
 
     PlayerCardDialog(
-        visible = playerCardVisible,
+        visible = playerCardVisible && !AnonymousPlayerNames.isAnonymous(selectedPlayer),
         player = selectedPlayer,
         room = room,
         onDismiss = { playerCardVisible = false },
@@ -643,6 +643,7 @@ fun MultiplayerRoomView(isSandboxGame: Boolean = false, onExit: () -> Unit) {
             RoomSnapshotStore.awaitSampling(game)
             val raw = room.roomDetails()
             roomDetails = normalizeRoomAddressesInDetails(raw).split("\n")
+                .map(AnonymousPlayerNames::displayText)
                 .filter { !it.startsWith("Map:") && it.isNotBlank() }
                 .joinToString("\n")
             roomIdForPublish = extractRoomJoinAddress(raw)
@@ -699,7 +700,7 @@ fun MultiplayerRoomView(isSandboxGame: Boolean = false, onExit: () -> Unit) {
         val openPlayerCard: (Player) -> Unit = { player ->
             selectedPlayer = player
             if (ListDetectorPlayers.isDetector(player.name)) listDetectorVisible = true
-            else playerCardVisible = true
+            else if (!AnonymousPlayerNames.isAnonymous(player)) playerCardVisible = true
         }
 
         val onPlayerClick: (Player) -> Unit = { player ->
@@ -709,7 +710,7 @@ fun MultiplayerRoomView(isSandboxGame: Boolean = false, onExit: () -> Unit) {
                 listDetectorVisible = true
             } else if (room.isHost || room.isHostServer || room.localPlayer == player) {
                 playerOverrideVisible = true
-            } else {
+            } else if (!AnonymousPlayerNames.isAnonymous(player)) {
                 playerCardVisible = true
             }
         }
@@ -728,7 +729,7 @@ fun MultiplayerRoomView(isSandboxGame: Boolean = false, onExit: () -> Unit) {
                         readI18n(
                             "multiplayer.room.playersNotReadyModSync",
                             I18nType.RWPP,
-                            unpreparedPlayers.joinToString(", ") { it.name },
+                            unpreparedPlayers.joinToString(", ", transform = AnonymousPlayerNames::displayName),
                         ),
                     )
                 }
@@ -1296,7 +1297,7 @@ fun MultiplayerRoomView(isSandboxGame: Boolean = false, onExit: () -> Unit) {
                     readI18n(
                         "multiplayer.room.forceStartMessage",
                         I18nType.RWPP,
-                        forceStartPeers.joinToString(", ") { it.displayName },
+                        forceStartPeers.joinToString(", ") { AnonymousPlayerNames.displayName(it.displayName) },
                     ),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1350,7 +1351,7 @@ fun MultiplayerRoomView(isSandboxGame: Boolean = false, onExit: () -> Unit) {
                     readI18n(
                         "multiplayer.room.unsyncedInRoomMessage",
                         I18nType.RWPP,
-                        unsyncedInRoomNames.joinToString(", "),
+                        unsyncedInRoomNames.joinToString(", ", transform = AnonymousPlayerNames::displayName),
                     ),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1656,7 +1657,8 @@ private fun PlayerOverrideDialog(
                     }
 
                 // 真人玩家可查看名片（个人资料 / 加好友）；未确认有名片的玩家仅提示原因（与行尾名片按钮一致）
-                if (onViewProfile != null && !player.isAI && player != ConnectingPlayer)
+                if (onViewProfile != null && !player.isAI && player != ConnectingPlayer &&
+                    !AnonymousPlayerNames.isAnonymous(player))
                     RWTextButton(readI18n("playerCard.viewProfile", I18nType.RWPP), Modifier.padding(5.dp)) {
                         onPlayerCardButtonClick(player, room) { target ->
                             dismiss()
@@ -2974,15 +2976,17 @@ internal fun RoomPlayerTableRow(
 ) {
     // 跟随房间刷新重建，避免模组预设变化后玩家初始单位后缀显示 Unknown
     val isDetector = ListDetectorPlayers.isDetector(player.name)
+    val anonymous = AnonymousPlayerNames.isAnonymous(player)
+    val profileAction = onViewProfile.takeUnless { anonymous }
     val options = remember(update, isDetector) { if (isDetector) emptyList() else game.getStartingUnitOptions() }
     val rowPadding = if (compact) 2.dp else 5.dp
     val style = roomThemeSpec().player
-    val slotFrame = PersonalizedAppearanceController.variantFor(player, PLAYER_SLOT_FRAME_SLOT)
-    val legacyFrame = PersonalizedAppearanceController.variantFor(player, "room.player.frame")
+    val slotFrame = if (anonymous) null else PersonalizedAppearanceController.variantFor(player, PLAYER_SLOT_FRAME_SLOT)
+    val legacyFrame = if (anonymous) null else PersonalizedAppearanceController.variantFor(player, "room.player.frame")
         ?.takeIf { it.avatarFrameImage.isBlank() }
-    val personalizedBackground = PersonalizedAppearanceController.variantFor(player, PLAYER_SLOT_BACKGROUND_SLOT)
+    val personalizedBackground = if (anonymous) null else PersonalizedAppearanceController.variantFor(player, PLAYER_SLOT_BACKGROUND_SLOT)
         ?: PersonalizedAppearanceController.variantFor(player, io.github.rwpp.theme.LEGACY_PLAYER_BACKGROUND_SLOT)
-    val worn = PersonalizedAppearanceController.shopOutfit(player, room)
+    val worn = if (anonymous) emptyMap() else PersonalizedAppearanceController.shopOutfit(player, room)
     val shopBackground = OfficialShopArt.variant(worn, PLAYER_SLOT_BACKGROUND_SLOT)
     val shopFrame = OfficialShopArt.variant(worn, PLAYER_SLOT_FRAME_SLOT)
     val themed = style != RoomPlayerSpec() || legacyFrame != null || personalizedBackground != null ||
@@ -2991,7 +2995,7 @@ internal fun RoomPlayerTableRow(
     val slot = player.spawnPoint + 1
     val columns = roomPlayerColumnWeights(compact, style)
     Box(modifier.testTag("room-player-background-$slot")) {
-        KickPlayerContextMenuAreaMultiplatform(player, onViewProfile = onViewProfile) {
+        KickPlayerContextMenuAreaMultiplatform(player, onViewProfile = profileAction) {
             Row(
                 modifier = Modifier
                     .height(IntrinsicSize.Max)
@@ -3012,13 +3016,13 @@ internal fun RoomPlayerTableRow(
                     // 任意真人玩家可点（个人名片）；房主/主机/点自己沿用玩家配置弹窗；AI 仅房主可点
                     .clickable(
                         room.isHost || room.isHostServer || room.localPlayer == player ||
-                            (!player.isAI && player != ConnectingPlayer)
+                            (!anonymous && !player.isAI && player != ConnectingPlayer)
                     ) {
                         onPlayerClick(player)
                     },
             ) {
                 RoomPlayerCardBody(style.card, player, room, compact, sizing = style.sizing) {
-                    val baseName = player.name + if (!isDetector && player.startingUnit != -1) {
+                    val baseName = AnonymousPlayerNames.displayName(player) + if (!isDetector && player.startingUnit != -1) {
                         " - ${options.firstOrNull { it.first == player.startingUnit }?.second ?: "Unknown"}"
                     } else ""
                     RoomPlayerNameCell(
@@ -3060,7 +3064,7 @@ internal fun RoomPlayerTableRow(
                         player = player,
                         room = room,
                         compact = compact,
-                        onViewProfile = onViewProfile,
+                        onViewProfile = profileAction,
                     )
                 }
             }

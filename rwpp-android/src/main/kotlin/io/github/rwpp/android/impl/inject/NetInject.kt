@@ -27,12 +27,14 @@ import io.github.rwpp.event.broadcastIn
 import io.github.rwpp.event.events.ChatMessageEvent
 import io.github.rwpp.event.events.PlayerJoinEvent
 import io.github.rwpp.event.events.SystemMessageEvent
+import io.github.rwpp.game.AnonymousPlayerNames
 import io.github.rwpp.game.Game
 import io.github.rwpp.game.Player
 import io.github.rwpp.inject.Inject
 import io.github.rwpp.inject.InjectClass
 import io.github.rwpp.inject.InjectMode
 import io.github.rwpp.inject.InterruptResult
+import io.github.rwpp.inject.RedirectFieldRead
 import io.github.rwpp.inject.RedirectMethod
 import io.github.rwpp.net.Client
 import io.github.rwpp.net.InternalPacketType
@@ -47,6 +49,10 @@ import java.util.*
 
 @InjectClass(ae::class)
 object NetInject {
+    @JvmStatic
+    @RedirectFieldRead("j", "()V", enginePlayerClass, "w")
+    fun anonymousPlayerListName(owner: Any): String? = anonymousEnginePlayerName(owner)
+
     /** 只在 Socket 已连接且与租约目标匹配后设置原版包 160 的 query。 */
     @Inject("a", InjectMode.InsertBefore, "(Ljava/net/Socket;)Z")
     fun ae.applyDirectReservationCredential(socket: java.net.Socket): Any {
@@ -111,7 +117,7 @@ object NetInject {
                 if (Build.VERSION.SDK_INT >= 11) {
                     val builder: Notification.Builder = Notification.Builder(t.al)
                     builder.setContentTitle("Rusted Warfare Multiplayer")
-                    builder.setContentText("$arg1: $arg2")
+                    builder.setContentText("${AnonymousPlayerNames.displayName(arg1)}: $arg2")
                     builder.setSmallIcon(multiplayerNotificationIcon(t.al))
                     builder.setContentIntent(activity)
                     builder.setOngoing(false)

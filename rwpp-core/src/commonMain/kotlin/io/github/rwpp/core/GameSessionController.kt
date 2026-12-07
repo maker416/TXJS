@@ -11,6 +11,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.rwpp.platform.checkUiThread
+import io.github.rwpp.game.AnonymousPlayerNames
 import io.github.rwpp.game.Game
 import io.github.rwpp.ui.LauncherPage
 import io.github.rwpp.ui.launcherPage
@@ -65,7 +66,10 @@ object GameSessionController {
             // Do not replace IN_ROOM by STARTING when rejecting a local game. A real close still owns its barrier.
             sessionPhase == SessionPhase.CLOSING || !expansionBlocked()
         }) {
-            if (expansionBlocked()) null else action()
+            if (expansionBlocked()) null else {
+                AnonymousPlayerNames.clear()
+                action()
+            }
         }
     }
 
@@ -170,13 +174,20 @@ object GameSessionController {
 
     fun onExternalSessionEnd() {
         checkUiThread()
+        AnonymousPlayerNames.clear()
         MatchStartController.gate.reset()
         lifecycle.onExternalSessionEnd()
     }
 
     fun scheduleClose(action: suspend () -> Unit) {
         checkUiThread()
-        lifecycle.scheduleClose(action)
+        lifecycle.scheduleClose {
+            try {
+                action()
+            } finally {
+                AnonymousPlayerNames.clear()
+            }
+        }
     }
 }
 

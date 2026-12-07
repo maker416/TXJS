@@ -339,7 +339,7 @@ private fun GamePortalHomepage(
             withContext(Dispatchers.IO) {
                 loading.joinNativeRoom(
                     NativeRoomEntry(ready.endpoint, userName = AccountSession.displayName, onlineGame = ready,
-                        returnPage = route),
+                        returnPage = route, anonymous = attempt.anonymous),
                     game, config,
                     isCurrent = { controller.isCurrent(attempt) },
                     currentFailure = { failureAttempt.failure },
