@@ -482,6 +482,11 @@ internal fun GameplayHallView(
             while (true) {
                 try {
                     val loaded = latestLoad()
+                    val visibleAppIds = loaded.mapTo(HashSet()) { it.appId }
+                    if (selectedAppId !in visibleAppIds) showMobileDetails = false
+                    pendingLogin = pendingLogin?.takeIf { it.game.appId in visibleAppIds }
+                    maintenanceGame = maintenanceGame?.takeIf { it.appId in visibleAppIds }
+                    passwordGame = passwordGame?.takeIf { it.appId in visibleAppIds }
                     games = loaded
                     directoryCache?.let {
                         it.platformUrl = platformUrl
@@ -814,6 +819,7 @@ private fun HallDeveloperTestDialog(
                                 errorKey = when ((e as? GamePortalException)?.code) {
                                     "invalid_test_password" -> "testPasswordIncorrect"
                                     "rate_limited" -> "testRateLimited"
+                                    "game_delisted" -> "delistedNotice"
                                     "game_maintenance", "game_portal_unavailable" -> "maintenanceNotice"
                                     else -> "testAccessFailed"
                                 }

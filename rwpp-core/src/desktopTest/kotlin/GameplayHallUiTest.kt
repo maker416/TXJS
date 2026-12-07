@@ -399,6 +399,41 @@ class GameplayHallUiTest {
         runOnIdle { assertNull(destination) }
     }
 
+    @Test
+    fun directoryRefreshDismissesTestingForDelistedGame() = runDesktopComposeUiTest(width = 960, height = 640) {
+        val verification = CompletableDeferred<GameTestAccess>()
+        var directory = listOf(published, offline.copy(testPasswordSet = true))
+        var verifying = false
+        var destination: LauncherPage? = null
+        setContent {
+            UiMotionTheme(darkColorScheme(), Typography()) {
+                GameplayHallView(
+                    onExit = {},
+                    onOpenPage = { destination = it },
+                    loadGames = { directory },
+                    loggedIn = true,
+                    verifyTestAccess = { _, _ ->
+                        verifying = true
+                        verification.await()
+                    },
+                )
+            }
+        }
+        onNodeWithTag("hall-card-game-$otherId").performClick()
+        onNodeWithTag("hall-developer-test").performClick()
+        onNodeWithTag("hall-test-password").performTextInput("development")
+        onNodeWithText("进入测试").performClick()
+        waitUntil { verifying }
+
+        runOnIdle { directory = listOf(published) }
+        mainClock.advanceTimeBy(30_500)
+        onNodeWithTag("hall-card-game-$otherId").assertDoesNotExist()
+        onNodeWithTag("hall-test-password").assertDoesNotExist()
+        onNodeWithTag("hall-card-game-$gameId").assertIsSelected()
+        runOnIdle { verification.complete(GameTestAccess("late-response", Long.MAX_VALUE)) }
+        runOnIdle { assertNull(destination) }
+    }
+
     @OptIn(ExperimentalComposeUiApi::class)
     @Test
     fun hallTransitionAnimatesWithoutPerFrameRecompositionAndStopsCleanlyWhenDisabled() {

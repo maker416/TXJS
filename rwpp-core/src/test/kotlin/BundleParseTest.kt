@@ -569,7 +569,7 @@ class BundleParseTest {
                 "premiereBadge", "onlineSection", "classicSection", "artPackTag", "expansionTag",
                 "serverOnlineSingle", "serversOnline", "playersOnline", "moreModesTitle", "moreModesSubtitle",
                 "intelStatusTitle", "intelContentTitle", "intelEcosystemTitle", "intelPlayersCapacity",
-                "intelServersTotal", "intelServerReady", "available", "maintenance", "maintenanceNotice",
+                "intelServersTotal", "intelServerReady", "available", "maintenance", "maintenanceNotice", "delistedNotice",
                 "developerTest", "testPassword", "enterTest", "testVerifying", "testPasswordIncorrect",
                 "testRateLimited", "testAccessFailed", "directoryFailed",
                 "intelExpansionDesc", "intelArtPackDesc", "intelPlatformVerified", "intelPlatformVerifiedDesc",

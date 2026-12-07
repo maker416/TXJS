@@ -102,6 +102,7 @@ internal fun GamePortalView(
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (error: GamePortalException) {
             failure = when (error.code) {
+                "game_delisted" -> "gameplayHall.delistedNotice"
                 "game_maintenance" -> "gameplayHall.maintenanceNotice"
                 "game_portal_unavailable" -> "gamePortal.testPortalUnavailable"
                 else -> "gamePortal.unavailable"
@@ -373,6 +374,7 @@ internal fun PortalJoinStatus(state: GamePortalUiState, message: String, onCance
     val failure = state.failure?.localized()
     var showDetails by remember(state.failure) { mutableStateOf(false) }
     val label = when {
+        state.error == "game_delisted" -> readI18n("gameplayHall.delistedNotice")
         state.error == "game_maintenance" -> readI18n("gameplayHall.maintenanceNotice")
         state.error == "cleanup_failed" -> readI18n("gamePortal.cleanupFailed")
         state.cancelling -> readI18n("gamePortal.cancelling")

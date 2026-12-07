@@ -71,6 +71,17 @@ class GamePortalClientTest {
         }
     }
 
+    @Test fun delistedGamesCannotFallBackToThePublicDirectory(): Unit = runBlocking {
+        MockWebServer().use { server ->
+            val client = GamePortalClient("http://127.0.0.1:${server.port}", "client-key")
+            server.enqueue(MockResponse().setResponseCode(404).setBody("""{"code":"game_delisted"}"""))
+            server.enqueue(response("""{"app_id":"$app","name":"Cached","available":true,"portal_url":"https://game.example","portal_revision":1,
+                "servers":[{"server_id":"a","name":"A","endpoint":"127.0.0.1:5123","online":true,"available":true}]}"""))
+            assertEquals("game_delisted", assertFailsWith<GamePortalException> { client.game("uas", app) }.code)
+            assertEquals(1, server.requestCount)
+        }
+    }
+
     @Test fun officialRequestsBindGameRevisionAndNonceWithoutWebsiteCredentials(): Unit = runBlocking {
         MockWebServer().use { server ->
             val client = GamePortalClient("http://127.0.0.1:${server.port}", "client-key")

@@ -49,7 +49,7 @@ class GamePortalClient(baseUrl: String, private val appKey: String, http: OkHttp
         val game = try {
             directory.decodeGame(request(token, appId, "access", testAccess = testAccess), appId)
         } catch (error: GamePortalException) {
-            if (error.httpStatus != 404 || testAccess != null) throw error
+            if (error.httpStatus != 404 || error.code == "game_delisted" || testAccess != null) throw error
             // Older platforms serve only the public directory. Apply the same public admission rules.
             withContext(Dispatchers.IO) { directory.game(appId) } ?: throw error
         }
