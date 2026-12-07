@@ -26,9 +26,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import io.github.rwpp.core.ServerMapCommands
 import io.github.rwpp.game.Game
 import io.github.rwpp.game.map.GameMap
 import io.github.rwpp.game.map.MapType
+import io.github.rwpp.game.map.NetworkMap
 import io.github.rwpp.i18n.readI18n
 import io.github.rwpp.logger
 import io.github.rwpp.widget.*
@@ -42,18 +44,34 @@ fun MapViewDialog(
     onDismissRequest: () -> Unit,
     lastSelectedIndex: Int = 0,
     lastSelectedMapType: MapType = MapType.SkirmishMap,
+    onServerMapSelected: () -> Unit = {},
     onSelectedMap: (Int, GameMap) -> Unit,
 ) = AnimatedAlertDialog(visible = visible, onDismissRequest = onDismissRequest) { dismiss ->
     val game = koinInject<Game>()
+    val room = game.gameRoom
+    val hasServerMaps = !room.isHost && room.isHostServer
     MapSelectionContent(
-        mapTypes = if (game.gameRoom.isHost) MapType.entries else listOf(MapType.SkirmishMap),
+        mapTypes = when {
+            room.isHost -> MapType.entries
+            hasServerMaps -> listOf(MapType.SkirmishMap, MapType.CustomMap)
+            else -> listOf(MapType.SkirmishMap)
+        },
         lastSelectedIndex = lastSelectedIndex,
         lastSelectedMapType = lastSelectedMapType,
         loadMaps = { type, refresh ->
-            // 保留原有调用线程：地图枚举也会访问引擎模组目录与平台资源。
-            if (refresh) game.getAllMaps(true)
-            game.getAllMapsByMapType(type)
+            if (hasServerMaps && type == MapType.CustomMap) {
+                ServerMapCommands.list(room).map(::NetworkMap)
+            } else {
+                // 地图枚举也会访问引擎模组目录与平台资源。
+                if (refresh) game.getAllMaps(true)
+                game.getAllMapsByMapType(type)
+            }
         },
+        typeLabel = { type ->
+            if (hasServerMaps && type == MapType.CustomMap) readI18n("maps.serverType") else type.displayName()
+        },
+        confirmSelection = if (hasServerMaps) { map -> ServerMapCommands.select(room, map.mapName) } else null,
+        onServerMapSelected = onServerMapSelected,
         onDismiss = dismiss,
         onSelectedMap = onSelectedMap,
     )
@@ -67,9 +85,12 @@ internal fun MapSelectionContent(
     mapTypes: List<MapType>,
     lastSelectedIndex: Int,
     lastSelectedMapType: MapType,
-    loadMaps: (MapType, Boolean) -> List<GameMap>,
+    loadMaps: suspend (MapType, Boolean) -> List<GameMap>,
     onDismiss: () -> Unit,
     onSelectedMap: (Int, GameMap) -> Unit,
+    typeLabel: (MapType) -> String = { it.displayName() },
+    confirmSelection: (suspend (GameMap) -> Unit)? = null,
+    onServerMapSelected: () -> Unit = {},
 ) {
     var filter by remember { mutableStateOf("") }
     var mapType by remember(mapTypes, lastSelectedMapType) {
@@ -78,11 +99,32 @@ internal fun MapSelectionContent(
     var entries by remember { mutableStateOf(emptyList<MapBrowserEntry>()) }
     var loadedMapType by remember { mutableStateOf<MapType?>(null) }
     var loadFailure by remember { mutableStateOf<String?>(null) }
+    var selectionFailure by remember { mutableStateOf<String?>(null) }
+    var pendingSelection by remember { mutableStateOf<MapBrowserEntry?>(null) }
+    val currentConfirmSelection by rememberUpdatedState(confirmSelection)
+    val currentOnServerMapSelected by rememberUpdatedState(onServerMapSelected)
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
+    LaunchedEffect(pendingSelection) {
+        val entry = pendingSelection ?: return@LaunchedEffect
+        selectionFailure = null
+        try {
+            val confirm = currentConfirmSelection ?: error(readI18n("maps.serverDisconnected"))
+            confirm(entry.map)
+            currentOnServerMapSelected()
+            currentOnDismiss()
+        } catch (failure: Exception) {
+            if (failure is CancellationException) throw failure
+            selectionFailure = failure.message ?: failure.toString()
+            pendingSelection = null
+        }
+    }
     var refreshGeneration by remember { mutableIntStateOf(0) }
     var loadedRefreshGeneration by remember { mutableIntStateOf(0) }
     val currentLoadMaps by rememberUpdatedState(loadMaps)
     LaunchedEffect(mapType, refreshGeneration) {
         loadFailure = null
+        selectionFailure = null
+        loadedMapType = null
         try {
             entries = currentLoadMaps(mapType, refreshGeneration != loadedRefreshGeneration)
                 .mapIndexed { index, map ->
@@ -135,9 +177,9 @@ internal fun MapSelectionContent(
                     modifier = modifier.testTag("mapType"),
                     label = readI18n("multiplayer.room.mapType"),
                     items = mapTypes,
-                    selectedItemToString = { it.displayName() },
+                    selectedItemToString = typeLabel,
                     selectedIndex = mapTypes.indexOf(mapType),
-                    onItemSelected = { _, type -> mapType = type },
+                    onItemSelected = { _, type -> if (pendingSelection == null) mapType = type },
                 )
 
                 @Composable
@@ -155,6 +197,7 @@ internal fun MapSelectionContent(
                 @Composable
                 fun RefreshButton() = IconButton(
                     onClick = { refreshGeneration++ },
+                    enabled = pendingSelection == null,
                     modifier = Modifier.size(48.dp).testTag("mapRefresh"),
                 ) {
                     Icon(Icons.Default.Refresh, readI18n("maps.refresh"), tint = MaterialTheme.colorScheme.onSurface)
@@ -185,6 +228,12 @@ internal fun MapSelectionContent(
                 }
 
                 HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                if (pendingSelection?.map is NetworkMap) {
+                    Text(readI18n("maps.serverSelecting"), Modifier.padding(bottom = 10.dp))
+                }
+                selectionFailure?.let { message ->
+                    Text(message, Modifier.padding(bottom = 10.dp), color = MaterialTheme.colorScheme.error)
+                }
                 if (filteredMaps.isEmpty()) {
                     Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                         if (loadFailure != null && loadedMapType == mapType) {
@@ -217,11 +266,17 @@ internal fun MapSelectionContent(
                             MapItem(
                                 name = entry.name,
                                 model = entry.map,
-                                showImage = mapType != MapType.SavedGame,
+                                showImage = mapType != MapType.SavedGame && entry.map !is NetworkMap,
                             ) {
-                                // 筛选只改变展示位置；保存源列表位置才能在重开时回到所选地图。
-                                onSelectedMap(entry.sourceIndex, entry.map)
-                                onDismiss()
+                                // 保存源列表位置，筛选之后重开仍可回到所选地图。
+                                if (pendingSelection == null) {
+                                    if (confirmSelection != null && entry.map is NetworkMap) {
+                                        pendingSelection = entry
+                                    } else {
+                                        onSelectedMap(entry.sourceIndex, entry.map)
+                                        onDismiss()
+                                    }
+                                }
                             }
                         }
                     }

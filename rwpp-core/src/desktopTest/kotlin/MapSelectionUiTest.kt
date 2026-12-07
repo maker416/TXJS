@@ -31,6 +31,8 @@ import io.github.rwpp.game.Game
 import io.github.rwpp.game.GameRoom
 import io.github.rwpp.game.map.GameMap
 import io.github.rwpp.game.map.MapType
+import io.github.rwpp.game.map.NetworkMap
+import kotlinx.coroutines.CompletableDeferred
 import io.github.rwpp.i18n.i18nTable
 import io.github.rwpp.i18n.reloadI18n
 import io.github.rwpp.i18n.setI18nOverride
@@ -159,6 +161,42 @@ class MapSelectionUiTest {
         waitForIdle()
         assertEquals(2, attempts)
         onNodeWithText("地图 0", useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun serverMapPickerClosesOnlyAfterTheServerConfirmsSelection() = runDesktopComposeUiTest {
+        val confirmation = CompletableDeferred<Unit>()
+        val serverMap = NetworkMap("守望莱茵 10p.tmx")
+        var requested: GameMap? = null
+        var serverSelections = 0
+        var closed = 0
+        setContent {
+            MaterialTheme(colorScheme = defaultRWPPColorScheme) {
+                MapSelectionContent(
+                    mapTypes = listOf(MapType.CustomMap),
+                    lastSelectedIndex = 0,
+                    lastSelectedMapType = MapType.CustomMap,
+                    loadMaps = { _, _ -> listOf(serverMap) },
+                    onDismiss = { closed++ },
+                    onSelectedMap = { _, _ -> error("Server map must not update the local selection") },
+                    confirmSelection = { map ->
+                        requested = map
+                        confirmation.await()
+                    },
+                    onServerMapSelected = { serverSelections++ },
+                )
+            }
+        }
+        onNodeWithText("守望莱茵 10p.tmx", useUnmergedTree = true).performClick()
+        waitForIdle()
+        assertEquals(serverMap, requested)
+        assertEquals(0, closed)
+        assertEquals(0, serverSelections)
+
+        confirmation.complete(Unit)
+        waitForIdle()
+        assertEquals(1, serverSelections)
+        assertEquals(1, closed)
     }
 
     @Test

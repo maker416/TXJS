@@ -22,6 +22,7 @@ import io.github.rwpp.android.impl.GameEngine
 import io.github.rwpp.android.impl.PlayerImpl
 import io.github.rwpp.android.isReturnToBattleRoom
 import io.github.rwpp.core.ModSyncController
+import io.github.rwpp.core.ServerMapCommands
 import io.github.rwpp.event.broadcastIn
 import io.github.rwpp.event.events.ChatMessageEvent
 import io.github.rwpp.event.events.PlayerJoinEvent
@@ -50,6 +51,7 @@ object NetInject {
     @Inject("a", InjectMode.InsertBefore, "(Ljava/net/Socket;)Z")
     fun ae.applyDirectReservationCredential(socket: java.net.Socket): Any {
         io.github.rwpp.theme.PersonalizedAppearanceController.onGameSocketConnected(socket)
+        ServerMapCommands.onSocketConnected(socket)
         val query = DirectJoinReservationCredentials.queryFor(socket)
         if (query != null || N?.startsWith(DIRECT_JOIN_RESERVATION_QUERY_PREFIX) == true) N = query
         return Unit
@@ -139,6 +141,9 @@ object NetInject {
 
     @Inject("a", InjectMode.InsertBefore)
     fun onProcessPacket(packet: com.corrodinggames.rts.gameFramework.j.bi): Any {
+        if (packet.b == InternalPacketType.CHAT.type && !GameEngine.t().bU.D) {
+            ServerMapCommands.receiveReply(packet.a?.e, packet.c)
+        }
         if (packet.b == InternalPacketType.CHAT.type &&
             io.github.rwpp.theme.PersonalizedAppearanceController.receiveChatPacket(packet.a?.e, packet.c)) {
             return InterruptResult.Unit

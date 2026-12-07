@@ -439,7 +439,8 @@ fun MultiplayerRoomView(isSandboxGame: Boolean = false, onExit: () -> Unit) {
         showMapSelectView,
         { showMapSelectView = false },
         lastSelectedIndex,
-        if (room.isHostServer) MapType.SkirmishMap else selectedMap.mapType
+        if (room.isHostServer) snapshot.mapType else selectedMap.mapType,
+        onServerMapSelected = { updateAction() },
     ) { index, map ->
         selectedMap = map
         room.selectedMap = map

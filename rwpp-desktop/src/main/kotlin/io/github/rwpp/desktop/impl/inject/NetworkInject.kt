@@ -12,6 +12,7 @@ import com.corrodinggames.rts.gameFramework.e
 import com.corrodinggames.rts.gameFramework.j.*
 import io.github.rwpp.*
 import io.github.rwpp.core.ModSyncController
+import io.github.rwpp.core.ServerMapCommands
 import io.github.rwpp.desktop.GameEngine
 import io.github.rwpp.desktop.impl.PlayerImpl
 import io.github.rwpp.event.broadcastIn
@@ -40,6 +41,7 @@ object NetworkInject {
     @Inject("a", InjectMode.InsertBefore, "(Ljava/net/Socket;)Z")
     fun ad.applyDirectReservationCredential(socket: java.net.Socket): Any {
         io.github.rwpp.theme.PersonalizedAppearanceController.onGameSocketConnected(socket)
+        ServerMapCommands.onSocketConnected(socket)
         val query = DirectJoinReservationCredentials.queryFor(socket)
         if (query != null || L?.startsWith(DIRECT_JOIN_RESERVATION_QUERY_PREFIX) == true) L = query
         return Unit
@@ -54,6 +56,9 @@ object NetworkInject {
 
     @Inject("c", injectMode = InjectMode.InsertBefore)
     fun onReceivePacket(auVar: au): Any {
+        if (auVar.b == InternalPacketType.CHAT.type && !GameEngine.B().bX.C) {
+            ServerMapCommands.receiveReply(auVar.a?.d, auVar.c)
+        }
         if (auVar.b == InternalPacketType.CHAT.type &&
             io.github.rwpp.theme.PersonalizedAppearanceController.receiveChatPacket(auVar.a?.d, auVar.c)) {
             return InterruptResult.Unit

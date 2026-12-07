@@ -13,15 +13,18 @@ import java.io.DataInputStream
 object IdentityChatCodec {
     const val READY_NOTICE = "已连接，支持玩家专属外观。"
 
-    fun serverControlText(payload: ByteArray): String? = runCatching {
+    fun serverControlText(payload: ByteArray): String? = serverChatText(payload, "RWJS-ID")
+
+    fun serverChatText(payload: ByteArray, label: String, color: Int? = null): String? = runCatching {
         if (payload.size !in 1..4096) return null
         DataInputStream(ByteArrayInputStream(payload)).use { input ->
             val message = input.readUTF()
             if (input.readUnsignedByte() != 3 || !input.readBoolean()) return null
             val sender = input.readUTF()
             val sourceConnection = input.readInt()
-            input.readInt() // 原版颜色字段；颜色不构成身份。
-            if (input.available() != 0 || sender != "RWJS-ID" || sourceConnection != 0) return null
+            val colorIndex = input.readInt()
+            if (input.available() != 0 || sender != label || sourceConnection != 0) return null
+            if (color != null && colorIndex != color) return null
             message
         }
     }.getOrNull()
