@@ -8,14 +8,16 @@
 package io.github.rwpp.config
 
 import io.github.rwpp.rwpp_core_api.BuildConfig
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
-@Volatile
-private var sessionOpenPlatformUrl: String? = null
+private val sessionAddress = MutableStateFlow<String?>(null)
+val sessionOpenPlatformUrl = sessionAddress.asStateFlow()
 
 /** 设置本次运行的开放平台地址。 */
 fun setOpenPlatformUrlForSession(address: String) {
-    sessionOpenPlatformUrl = normalizeOpenPlatformUrl(address)
+    sessionAddress.value = normalizeOpenPlatformUrl(address)
 }
 
 /** 开放平台入口只接受公网 HTTPS 或本机 HTTP；非法运行时覆盖回落到构建时的入口。 */
@@ -29,5 +31,5 @@ fun normalizeOpenPlatformUrl(raw: String): String? {
 
 fun resolveOpenPlatformUrl(): String =
     normalizeOpenPlatformUrl(System.getProperty("rwjs.openPlatform.url")
-        ?: System.getenv("RWJS_OPEN_PLATFORM_URL") ?: sessionOpenPlatformUrl ?: BuildConfig.OPEN_PLATFORM_URL)
+        ?: System.getenv("RWJS_OPEN_PLATFORM_URL") ?: sessionAddress.value ?: BuildConfig.OPEN_PLATFORM_URL)
         ?: BuildConfig.OPEN_PLATFORM_URL

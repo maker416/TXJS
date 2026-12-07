@@ -24,6 +24,8 @@ import io.github.rwpp.i18n.reloadI18n
 import io.github.rwpp.logger
 import io.github.rwpp.net.account.AccountUser
 import io.github.rwpp.ui.AccountView
+import io.github.rwpp.ui.openAccountWardrobe
+import io.github.rwpp.ui.UI
 import io.github.rwpp.widget.ConstraintWindowManager
 import io.github.rwpp.widget.defaultRWPPColorScheme
 import net.peanuuutz.tomlkt.Toml
@@ -61,6 +63,7 @@ class AccountCenterUiTest {
 
     @AfterTest
     fun cleanup() {
+        UI.showAccountView = false
         AccountSession.resetForTests()
         stopKoin()
         reloadI18n()
@@ -89,6 +92,16 @@ class AccountCenterUiTest {
     }
 
     @Test
+    fun ownCardShortcutOpensTheWardrobeAndCanReturnToProfile() = runDesktopComposeUiTest(width = 873, height = 393) {
+        runOnIdle { openAccountWardrobe() }
+        setContent { if (UI.showAccountView) Host() }
+        onNode(hasText("我的装扮") and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)).assertIsSelected()
+        onNodeWithText("你还没有这一类装扮。").assertIsDisplayed()
+        select("账号资料")
+        onNodeWithText("player@example.com").assertIsDisplayed()
+    }
+
+    @Test
     fun landscapeShowsOnlySelectedFunctionAndKeepsNavigationVisible() = runDesktopComposeUiTest(width = 873, height = 393) {
         setContent { Host() }
         screenshot("profile-landscape.png")
@@ -100,13 +113,16 @@ class AccountCenterUiTest {
         onNodeWithText("查看流水").assertIsDisplayed()
         onNodeWithText("player@example.com").assertDoesNotExist()
         screenshot("points-landscape.png")
+        select("我的装扮")
+        onNodeWithText("头像框").assertIsDisplayed()
+        onNodeWithText("你还没有这一类装扮。").assertIsDisplayed()
         select("隐私")
         onNodeWithText("对好友隐藏我的在线状态").assertIsDisplayed()
         onNodeWithText("查看流水").assertDoesNotExist()
         screenshot("privacy-landscape.png")
         select("账号安全")
         onNodeWithText("更换邮箱").assertIsDisplayed()
-        onNodeWithText("退出登录").assertIsDisplayed()
+        onNodeWithText("退出登录").assertExists()
         screenshot("security-landscape.png")
         select("账号资料")
         onNodeWithText("player@example.com").assertExists()

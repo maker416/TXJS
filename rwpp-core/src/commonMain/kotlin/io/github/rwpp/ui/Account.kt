@@ -103,11 +103,19 @@ private enum class AccountAuthKind {
     Forgot,
 }
 
+private var wardrobeRequestedBy by mutableStateOf<Long?>(null)
+
+internal fun openAccountWardrobe() {
+    wardrobeRequestedBy = AccountSession.user?.id ?: return
+    UI.showAccountView = true
+}
+
 @Composable
 fun AccountView(onExit: () -> Unit) {
     BackHandler(true, onExit)
     DisposableEffect(Unit) {
         onDispose {
+            wardrobeRequestedBy = null
             CloseUIPanelEvent("account").broadcastIn()
         }
     }
@@ -271,7 +279,7 @@ fun AccountView(onExit: () -> Unit) {
         }
 
     PointLedgersDialog(visible = showLedgers, onDismiss = { showLedgers = false })
-    PaymentDialog(onBindEmail = { PaymentController.prepareEmailBinding(); showChangeEmail = true })
+    PaymentDialog(onShopDismiss = onExit, onBindEmail = { PaymentController.prepareEmailBinding(); showChangeEmail = true })
 
     AccountLoginDialog(
         inlineDesktop = appContext.isDesktop(),
@@ -418,6 +426,10 @@ private fun AccountLoggedInState(
     onPointLedgers: () -> Unit,
 ) {
     var selectedName by rememberSaveable(userId) { mutableStateOf(AccountCenterPage.Profile.name) }
+    LaunchedEffect(wardrobeRequestedBy, userId) {
+        if (wardrobeRequestedBy == userId) selectedName = AccountCenterPage.Wardrobe.name
+        wardrobeRequestedBy = null
+    }
     val selectedPage = AccountCenterPage.valueOf(selectedName)
     // 状态和请求作用域属于整个账号页，切换分类不能取消正在保存的隐私设置。
     val presenceSettings = AccountSession.presenceSettings
@@ -438,6 +450,7 @@ private fun AccountLoggedInState(
         avatar = { AccountHeroAvatar(displayName, userId, hasAvatar, onAvatarClick, compact = true) },
     ) { compact ->
         when (selectedPage) {
+            AccountCenterPage.Wardrobe -> ShopBrowser(wardrobeOnly = true)
             AccountCenterPage.Profile -> {
                 if (compact) AccountProfileHeroCard {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
@@ -1412,6 +1425,7 @@ private fun AccountHeroAvatar(
             displayName,
             size = if (compact) 48.dp else 84.dp,
             avatar = AccountAvatar(userId, hasAvatar, AccountSession.avatarVersion),
+            showEquippedFrame = true,
             online = true,
         )
         Box(

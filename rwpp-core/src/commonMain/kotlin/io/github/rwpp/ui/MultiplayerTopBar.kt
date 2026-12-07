@@ -235,6 +235,7 @@ private fun MultiplayerIdentityContent(
             displayName = userName,
             size = 36.dp,
             avatar = accountAvatar,
+            showEquippedFrame = true,
         )
         if (accountNameLocked) {
             Text(

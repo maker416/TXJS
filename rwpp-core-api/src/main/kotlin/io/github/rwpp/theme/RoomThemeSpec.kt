@@ -124,6 +124,26 @@ data class RoomPanelSpec(
     )
 }
 
+/** A PNG with four equally sized source margins and a display thickness in dp. */
+@Serializable
+data class RoomSlotBorderSpec(
+    val image: String = "",
+    val slicePx: Int = 32,
+    val edgeDp: Int = 8,
+) {
+    internal fun sanitized(): RoomSlotBorderSpec = copy(
+        image = image.safeAssetPath().takeIf { it.endsWith(".png", ignoreCase = true) }.orEmpty(),
+        slicePx = slicePx.coerceIn(1, 256),
+        edgeDp = edgeDp.coerceIn(1, 32),
+    )
+
+    internal fun warnings(key: String): List<String> = buildList {
+        if (image.isNotEmpty() && !image.endsWith(".png", ignoreCase = true)) add("槽位边框图片须使用 .png: $key.image")
+        if (slicePx !in 1..256) add("槽位边框切片已限制为 1..256: $key.slicePx")
+        if (edgeDp !in 1..32) add("槽位边框显示宽度已限制为 1..32: $key.edgeDp")
+    }
+}
+
 @Serializable
 data class RoomPlayerSpec(
     val backgroundImage: String = "",

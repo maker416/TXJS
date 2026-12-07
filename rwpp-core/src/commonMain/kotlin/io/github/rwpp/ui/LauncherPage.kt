@@ -10,6 +10,7 @@ package io.github.rwpp.ui
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import io.github.rwpp.account.OfficialShopVisibility
 import io.github.rwpp.platform.checkUiThread
 import io.github.rwpp.net.games.GameTestAccess
 import kotlin.properties.ReadWriteProperty
@@ -65,6 +66,7 @@ sealed interface LauncherPage {
     data object OpenSourceInfo : LauncherPage
     /** 主题美术包管理页。 */
     data object Themes : LauncherPage
+    data object DecorationShop : LauncherPage
 }
 
 /** 页面导航方向。 */
@@ -96,12 +98,21 @@ var launcherNavigationTransition: LauncherNavigationTransition by mutableStateOf
  */
 private val pageStack = ArrayDeque<LauncherPage>()
 
+private fun LauncherPage.canOpen(): Boolean = this != LauncherPage.DecorationShop || OfficialShopVisibility.visible
+
+internal fun dismissHiddenDecorationShop() {
+    checkUiThread()
+    if (OfficialShopVisibility.visible) return
+    pageStack.removeAll { it == LauncherPage.DecorationShop }
+    closePage(LauncherPage.DecorationShop)
+}
+
 /** 前进一步：当前页压栈，进入 [page]（与当前页相同则忽略，防止重复压栈）。 */
 fun navigateTo(page: LauncherPage) {
     checkUiThread()
-    if (launcherPage == page) return
+    if (launcherPage == page || !page.canOpen()) return
     val previous = launcherPage
-    pageStack.addLast(previous)
+    if (previous.canOpen()) pageStack.addLast(previous)
     launcherNavigationTransition = LauncherNavigationTransition(previous, page, NavigationDirection.Forward)
     launcherPage = page
 }
@@ -110,9 +121,8 @@ fun navigateTo(page: LauncherPage) {
 fun navigateBack() {
     checkUiThread()
     val previous = launcherPage
-    val target =
-        if (pageStack.isEmpty()) LauncherPage.MainMenu
-        else pageStack.removeLast()
+    var target = pageStack.removeLastOrNull() ?: LauncherPage.MainMenu
+    while (!target.canOpen()) target = pageStack.removeLastOrNull() ?: LauncherPage.MainMenu
     if (previous != target) {
         launcherNavigationTransition = LauncherNavigationTransition(previous, target, NavigationDirection.Backward)
     }
@@ -125,6 +135,7 @@ fun navigateBack() {
  */
 fun resetNavigation(page: LauncherPage) {
     checkUiThread()
+    if (!page.canOpen()) return
     val previous = launcherPage
     pageStack.clear()
     launcherNavigationTransition = LauncherNavigationTransition(previous, page, NavigationDirection.Reset)

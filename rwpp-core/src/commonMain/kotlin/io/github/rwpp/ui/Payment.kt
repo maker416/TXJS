@@ -47,7 +47,7 @@ internal fun paymentError(code: String): String = paymentText(when {
 
 /** PIN and codes are plain remember state, never saveable, and destroyed on close/account change. */
 @Composable
-internal fun PaymentDialog(onBindEmail: () -> Unit) {
+internal fun PaymentDialog(onShopDismiss: () -> Unit = {}, onBindEmail: () -> Unit) {
     val state by PaymentController.state.collectAsState()
     val identity = AccountSession.user?.accountId
     var id by remember(state.instance, identity) { mutableStateOf(state.paymentId) }
@@ -70,7 +70,11 @@ internal fun PaymentDialog(onBindEmail: () -> Unit) {
     DisposableEffect(Unit) { onDispose { PaymentController.close() } }
     AnimatedAlertDialog(
         visible = state.visible,
-        onDismissRequest = { PaymentController.close() },
+        onDismissRequest = {
+            val returnToShop = state.openedFromShop
+            PaymentController.close()
+            if (returnToShop) onShopDismiss()
+        },
         // Closing cancels UI requests only; an accepted payment remains queryable by its original ID.
         enableDismiss = true,
     ) { dismiss ->

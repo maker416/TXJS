@@ -26,6 +26,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -112,7 +113,6 @@ internal fun PlayerCardContent(player: Player, room: GameRoom, dismiss: () -> Un
             AccountAvatar(it.id, true, version)
         }
         val theme = ArtThemeController.activeTheme
-        val canPreview = ownCard && account != null
 
         CompositionLocalProvider(LocalAccountAuthDialogEscape provides desktop) {
             Surface(
@@ -125,9 +125,14 @@ internal fun PlayerCardContent(player: Player, room: GameRoom, dismiss: () -> Un
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
                     .then(if (desktop) Modifier else Modifier.autoClearFocus())) {
                     key(theme) {
-                        PlayerCardShowcase(player, account, avatar, found?.online, ownCard, dismiss)
+                        PlayerCardShowcase(player, account, avatar, found?.online, ownCard,
+                            io.github.rwpp.theme.PersonalizedAppearanceController.shopOutfit(player, room), dismiss)
                     }
-                    if (!canPreview) {
+                    if (ownCard && account != null) {
+                        TextButton(onClick = { dismiss(); openAccountWardrobe() }, modifier = Modifier.fillMaxWidth()) {
+                            Text(readI18n("account.wardrobeSection"))
+                        }
+                    } else {
                         Column(Modifier.fillMaxWidth().padding(16.dp)) {
                             PlayerCardActions(identity, dismiss) {
                                 result = null

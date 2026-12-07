@@ -31,6 +31,7 @@ data class RoomIdEntry(
     @SerialName("user_id") val userId: Long,
     val username: String,
     val nickname: String,
+    @SerialName("display_ref") val displayRef: String = "",
 )
 
 /**

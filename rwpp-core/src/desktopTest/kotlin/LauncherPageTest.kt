@@ -7,6 +7,8 @@
 
 package io.github.rwpp.ui
 
+import io.github.rwpp.account.OfficialShopVisibility
+import io.github.rwpp.config.resolveOpenPlatformUrl
 import javax.swing.SwingUtilities
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -16,6 +18,38 @@ import kotlin.test.assertFailsWith
 class LauncherPageTest {
     @AfterTest
     fun reset() { SwingUtilities.invokeAndWait { resetNavigation(LauncherPage.MainMenu) } }
+
+    @Test
+    fun hidingTheShopClosesItAndRemovesBuriedShopPagesWithoutClosingAccount() {
+        SwingUtilities.invokeAndWait {
+            val platform = resolveOpenPlatformUrl()
+            val previousVisibility = OfficialShopVisibility.visible
+            val previousAccount = UI.showAccountView
+            try {
+                OfficialShopVisibility.record(platform, true)
+                resetNavigation(LauncherPage.Multiplayer)
+                navigateTo(LauncherPage.DecorationShop)
+                navigateTo(LauncherPage.Settings)
+                navigateTo(LauncherPage.DecorationShop)
+                UI.showAccountView = true
+                OfficialShopVisibility.record(platform, false)
+                dismissHiddenDecorationShop()
+                assertEquals(LauncherPage.Settings, launcherPage)
+                assertEquals(true, UI.showAccountView)
+                navigateTo(LauncherPage.DecorationShop)
+                resetNavigation(LauncherPage.DecorationShop)
+                assertEquals(LauncherPage.Settings, launcherPage)
+                OfficialShopVisibility.record(platform, true)
+                navigateBack()
+                assertEquals(LauncherPage.Multiplayer, launcherPage)
+                navigateTo(LauncherPage.DecorationShop)
+                assertEquals(LauncherPage.DecorationShop, launcherPage)
+            } finally {
+                OfficialShopVisibility.record(platform, previousVisibility)
+                UI.showAccountView = previousAccount
+            }
+        }
+    }
 
     @Test
     fun childReturnsToParentAndDuplicatePushIsIgnored() {

@@ -153,6 +153,17 @@ android {
 }
 
 kotlin.sourceSets.getByName("desktopMain").resources.srcDir(rootProject.layout.buildDirectory.dir("browser-kernel-resources/desktop").get().asFile)
+abstract class AndroidComposeAssetFiles {
+    @get:javax.inject.Inject
+    abstract val fileSystem: FileSystemOperations
+}
+
+// Compose's Android asset task copies files without removing deleted resources from its output.
+val composeAssetFiles = objects.newInstance<AndroidComposeAssetFiles>().fileSystem
+tasks.matching { it.name.startsWith("copy") && it.name.endsWith("ComposeResourcesToAndroidAssets") }.configureEach {
+    val destination = layout.buildDirectory.dir("generated/assets/$name")
+    doFirst { composeAssetFiles.delete { delete(destination) } }
+}
 if (externalBrowserKernel.get()) tasks.matching { it.name.contains("Assets") }.configureEach { dependsOn(rootProject.tasks.named("prepareGeckoKernel")) }
 tasks.matching { it.name == "desktopProcessResources" }.configureEach { dependsOn(rootProject.tasks.named("prepareDesktopKernel")) }
 tasks.withType<Test>().matching { it.name == "desktopTest" }.configureEach {

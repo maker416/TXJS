@@ -98,7 +98,7 @@ object AccountSession : KoinComponent {
     // 所有异步响应按发起时的会话代次回写；切号/登出先作废旧请求。
     @Volatile
     private var sessionEpoch = 0L
-    private var authenticationEpoch: Long? = null
+    private var authenticationEpoch: Long? by mutableStateOf(null)
     private val presenceSettingsMutex = Mutex()
 
     @Volatile

@@ -1,0 +1,50 @@
+{
+  "code": "ok",
+  "data": {
+    "items": [
+      {
+        "item_id": "i2f8b5e239cf514b94a266fd52536ab50",
+        "slot": "room.player.card.background",
+        "name": "测试装扮",
+        "price": 36,
+        "on_sale": true,
+        "thumbnail_path": "/api/v1/shop/items/i2f8b5e239cf514b94a266fd52536ab50/thumbnail"
+      },
+      {
+        "item_id": "i523af71782db59434d7a7891236d344b",
+        "slot": "room.player.frame",
+        "name": "测试装扮",
+        "price": 36,
+        "on_sale": true,
+        "thumbnail_path": "/api/v1/shop/items/i523af71782db59434d7a7891236d344b/thumbnail"
+      },
+      {
+        "item_id": "i829b72567adea6dd28ecedd2b5f82180",
+        "slot": "room.player.slot.background",
+        "name": "测试装扮",
+        "price": 36,
+        "on_sale": true,
+        "thumbnail_path": "/api/v1/shop/items/i829b72567adea6dd28ecedd2b5f82180/thumbnail"
+      },
+      {
+        "item_id": "if15915c9b2d0277595d90d1976b87df7",
+        "slot": "room.player.slot.frame",
+        "name": "测试装扮",
+        "price": 36,
+        "on_sale": true,
+        "thumbnail_path": "/api/v1/shop/items/if15915c9b2d0277595d90d1976b87df7/thumbnail"
+      }
+    ],
+    "point_type_id": 1,
+    "purchase_enabled": false,
+    "release": {
+      "version": 1,
+      "sha256": "90e4f6c76cae45b5dca05fc6f7a5a67a451f9867e1e094c0aa69439a96e32b56",
+      "size": 2675,
+      "catalog_hash": "c667d21f3b1b21f6620898463116234080859c8c3cff218f0b5b195b838b79cd",
+      "download_path": "/api/v1/shop/releases/1/archive"
+    }
+  },
+  "message": "success",
+  "request_id": "test"
+}

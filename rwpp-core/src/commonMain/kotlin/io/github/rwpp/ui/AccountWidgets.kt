@@ -41,6 +41,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,11 +63,14 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import io.github.rwpp.LocalWindowManager
+import io.github.rwpp.account.AccountSession
+import io.github.rwpp.account.OfficialShopSession
 import io.github.rwpp.account.RelativeTime
 import io.github.rwpp.coil.AccountAvatar
 import io.github.rwpp.i18n.I18nType
 import io.github.rwpp.i18n.readI18n
 import io.github.rwpp.AppContext
+import io.github.rwpp.theme.OfficialShopArt
 import io.github.rwpp.widget.BorderCard
 import org.koin.compose.koinInject
 import io.github.rwpp.widget.GeneralProportion
@@ -81,13 +89,31 @@ internal fun AccountAvatarBox(
     size: Dp = 80.dp,
     avatar: AccountAvatar? = null,
     online: Boolean? = null,
+    showEquippedFrame: Boolean = false,
 ) {
+    val wardrobe = if (showEquippedFrame && avatar != null && avatar.userId == AccountSession.user?.id) {
+        OfficialShopSession.wardrobe
+    } else null
+    val frame = OfficialShopArt.variant(wardrobe?.equipped.orEmpty(), "room.player.frame")
+    val frameTheme = if (frame != null) OfficialShopArt.theme else null
+    val frameImage = remember(frameTheme, frame?.avatarFrameImage) {
+        frame?.let { roomThemeAsset(it.avatarFrameImage, frameTheme) }
+    }
+    var frameReady by remember(frameImage) { mutableStateOf(false) }
+    val defaultBorder = MaterialTheme.colorScheme.primary
+    val avatarInset = if (frameReady) size * 0.14f else 4.dp
+    val border = when {
+        frameReady -> Modifier
+        frame != null && frame.avatarFrameImage.isEmpty() ->
+            Modifier.roomThemeBorder(frame.borderWidth, roomThemeColor(frame.borderColor, defaultBorder), CircleShape)
+        else -> Modifier.border(2.dp, defaultBorder, CircleShape)
+    }
     Box(modifier = modifier.size(size)) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .border(2.dp, MaterialTheme.colorScheme.primary, CircleShape)
-                .padding(4.dp)
+                .then(border)
+                .padding(avatarInset)
                 .clip(CircleShape)
                 .background(MaterialTheme.colorScheme.primaryContainer),
             contentAlignment = Alignment.Center,
@@ -104,6 +130,18 @@ internal fun AccountAvatarBox(
                     contentDescription = null,
                     modifier = Modifier.fillMaxSize().clip(CircleShape),
                     contentScale = ContentScale.Crop,
+                )
+            }
+        }
+        if (frameImage != null) {
+            key(frameImage) {
+                AsyncImage(
+                    model = frameImage,
+                    contentDescription = null,
+                    modifier = Modifier.matchParentSize(),
+                    contentScale = ContentScale.Fit,
+                    onSuccess = { frameReady = true },
+                    onError = { frameReady = false },
                 )
             }
         }

@@ -46,6 +46,9 @@ import io.github.rwpp.game.GameRoom
 import io.github.rwpp.game.Player
 import io.github.rwpp.platform.themeFontFamily
 import io.github.rwpp.theme.ArtThemeController
+import io.github.rwpp.theme.LEGACY_PLAYER_BACKGROUND_SLOT
+import io.github.rwpp.theme.PLAYER_SLOT_BACKGROUND_SLOT
+import io.github.rwpp.theme.PersonalizedAppearanceController
 import io.github.rwpp.theme.RoomPlayerSpec
 import io.github.rwpp.theme.RoomThemeSpec
 import io.github.rwpp.theme.isSafeThemeAssetPath
@@ -61,9 +64,9 @@ internal fun roomThemeSpec(): RoomThemeSpec {
 }
 
 /** Resolve files within the active pack, including protection against symlinks escaping its directory. */
-internal fun roomThemeAsset(path: String): File? {
+internal fun roomThemeAsset(path: String, theme: ArtThemeController.LoadedTheme? = ArtThemeController.activeTheme): File? {
     if (path.isBlank() || !isSafeThemeAssetPath(path)) return null
-    val dir = ArtThemeController.activeTheme?.dir ?: return null
+    val dir = theme?.dir ?: return null
     return runCatching {
         val root = dir.canonicalFile
         File(root, path).canonicalFile.takeIf { it.toPath().startsWith(root.toPath()) && it.isFile }
@@ -90,12 +93,13 @@ internal fun Modifier.roomThemePaint(
     opacity: Int = 100,
     scale: ContentScale = ContentScale.Crop,
     borderImage: String = "",
+    theme: ArtThemeController.LoadedTheme? = ArtThemeController.activeTheme,
 ): Modifier {
-    val theme = ArtThemeController.activeTheme
-    val file = remember(theme, image) { roomThemeAsset(image) }
+    val file = remember(theme, image) { roomThemeAsset(image, theme) }
     val painter = if (file == null) null else key(theme, file) { rememberAsyncImagePainter(file) }
-    val borderFile = remember(theme, borderImage) { roomThemeAsset(borderImage) }
-    val borderPainter = if (borderFile == null) null else key(theme, borderFile) { rememberAsyncImagePainter(borderFile) }
+    val borderTheme = ArtThemeController.activeTheme
+    val borderFile = remember(borderTheme, borderImage) { roomThemeAsset(borderImage, borderTheme) }
+    val borderPainter = if (borderFile == null) null else key(borderTheme, borderFile) { rememberAsyncImagePainter(borderFile) }
     val alpha = opacity.coerceIn(0, 100) / 100f
     return clip(shape)
         .background(background.copy(alpha = background.alpha * alpha))
@@ -136,9 +140,9 @@ internal fun RoomThemeImage(
     modifier: Modifier = Modifier,
     alpha: Float = 1f,
     scale: ContentScale = ContentScale.Crop,
+    theme: ArtThemeController.LoadedTheme? = ArtThemeController.activeTheme,
 ) {
-    val theme = ArtThemeController.activeTheme
-    val file = remember(theme, path) { roomThemeAsset(path) } ?: return
+    val file = remember(theme, path) { roomThemeAsset(path, theme) } ?: return
     key(theme, file) {
         AsyncImage(file, contentDescription = null, modifier = modifier, contentScale = scale, alpha = alpha)
     }
@@ -258,8 +262,8 @@ internal fun roomPlayerNameFont(): FontFamily? {
 /** Slot images use birth position, independent of the team's current display order. */
 internal fun roomPlayerBackground(style: RoomPlayerSpec, player: Player, room: GameRoom): String =
     sequence {
-        io.github.rwpp.theme.PersonalizedAppearanceController.variantFor(player, "room.player.background")
-            ?.image?.takeIf { it.isNotBlank() }?.let { yield(it) }
+        PersonalizedAppearanceController.variantFor(player, PLAYER_SLOT_BACKGROUND_SLOT)?.let { yield(it.image) }
+        PersonalizedAppearanceController.variantFor(player, LEGACY_PLAYER_BACKGROUND_SLOT)?.let { yield(it.image) }
         if (!player.isSpectator && player.spawnPoint >= 0) {
             style.slotImages[(player.spawnPoint + 1).toString()]?.let { yield(it) }
         }

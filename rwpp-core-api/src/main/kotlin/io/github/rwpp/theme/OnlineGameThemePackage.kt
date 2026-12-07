@@ -19,9 +19,11 @@ import java.util.concurrent.TimeUnit
 import java.util.zip.ZipFile
 
 /** An approved game's archive is installed in an isolated cache, without replacing users' themes. */
-class OnlineGameThemePackage(http: OkHttpClient = OkHttpClient()) {
+class OnlineGameThemePackage private constructor(http: OkHttpClient, totalTimeoutSeconds: Long) {
+    constructor(http: OkHttpClient = OkHttpClient()) : this(http, 90)
+
     private val client = http.newBuilder().followRedirects(false).followSslRedirects(false)
-        .callTimeout(90, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
+        .callTimeout(totalTimeoutSeconds, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
 
     fun install(binding: OnlineGameArtBinding, cacheRoot: File, checkCancelled: () -> Unit = {}): File {
         require(validBinding(binding) && isOnlineGameAssetUrl(binding.downloadUrl) && SHA256.matches(binding.archiveSha256))
@@ -121,6 +123,9 @@ class OnlineGameThemePackage(http: OkHttpClient = OkHttpClient()) {
     }
 
     companion object {
+        /** Official packs update in the background and may take minutes on mobile connections. */
+        fun officialShop(http: OkHttpClient): OnlineGameThemePackage = OnlineGameThemePackage(http, 0)
+
         private val UUID = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
         private val SHA256 = Regex("[0-9a-f]{64}")
         private val VERSION = Regex("[A-Za-z0-9][A-Za-z0-9._+\\-]{0,63}")

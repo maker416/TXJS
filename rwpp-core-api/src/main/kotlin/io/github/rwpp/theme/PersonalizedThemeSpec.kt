@@ -15,8 +15,13 @@ import java.security.MessageDigest
 
 const val PERSONALIZED_THEME_SCHEMA_VERSION = 1
 const val PERSONALIZED_THEME_MAX_VARIANTS_PER_SLOT = 64
+const val PLAYER_CARD_BACKGROUND_SLOT = "room.player.card.background"
+const val PLAYER_SLOT_BACKGROUND_SLOT = "room.player.slot.background"
+const val LEGACY_PLAYER_BACKGROUND_SLOT = "room.player.background"
+const val PLAYER_SLOT_FRAME_SLOT = "room.player.slot.frame"
 val PERSONALIZED_THEME_SLOT_IDS: Set<String> = setOf(
-    "room.player.background", "room.player.frame", "room.player.badges", "room.player.info",
+    PLAYER_CARD_BACKGROUND_SLOT, PLAYER_SLOT_BACKGROUND_SLOT, LEGACY_PLAYER_BACKGROUND_SLOT,
+    PLAYER_SLOT_FRAME_SLOT, "room.player.frame", "room.player.badges", "room.player.info",
 )
 
 private val personalizedVariantId = Regex("[a-z][a-z0-9_-]{0,63}")
@@ -59,6 +64,7 @@ data class PersonalizedThemeSpec(
         sanitized().slots.values.forEach { slot -> slot.variants.values.forEach { variant ->
             if (variant.image.isNotEmpty()) add(variant.image)
             if (variant.avatarFrameImage.isNotEmpty()) add(variant.avatarFrameImage)
+            if (variant.slotBorder.image.isNotEmpty()) add(variant.slotBorder.image)
             variant.content.rows.forEach { row -> row.cells.forEach { cell ->
                 if (cell.iconImage.isNotEmpty()) add(cell.iconImage)
             } }
@@ -78,9 +84,10 @@ data class PersonalizedVariantSpec(
     val content: RoomPlayerCardContentSpec = RoomPlayerCardContentSpec(),
     val avatarFrameImage: String = "",
     val displayName: String = "",
+    val slotBorder: RoomSlotBorderSpec = RoomSlotBorderSpec(),
 ) {
     fun sanitized(slot: String): PersonalizedVariantSpec = when (slot) {
-        "room.player.background" -> PersonalizedVariantSpec(
+        PLAYER_CARD_BACKGROUND_SLOT, PLAYER_SLOT_BACKGROUND_SLOT, LEGACY_PLAYER_BACKGROUND_SLOT -> PersonalizedVariantSpec(
             image = image.takeIf(::isSafePersonalizedThemeAssetPath).orEmpty(),
             displayName = displayName.trim().filterNot(Char::isISOControl).take(48),
         )
@@ -89,6 +96,11 @@ data class PersonalizedVariantSpec(
             displayName = displayName.trim().filterNot(Char::isISOControl).take(48),
             borderColor = borderColor.takeIf { parseColorHex(it) != null }?.trim()?.uppercase().orEmpty(),
             borderWidth = borderWidth.coerceIn(0, 6),
+        )
+        PLAYER_SLOT_FRAME_SLOT -> PersonalizedVariantSpec(
+            borderColor = borderColor.takeIf { parseColorHex(it) != null }?.trim()?.uppercase().orEmpty(),
+            borderWidth = borderWidth.coerceIn(0, 6),
+            slotBorder = slotBorder.sanitized(),
         )
         "room.player.badges", "room.player.info" -> PersonalizedVariantSpec(
             content = content.sanitized().let { safe -> safe.copy(avatarImage = "", rows = safe.rows.map { row ->
@@ -127,6 +139,8 @@ fun validatePersonalizedTheme(spec: PersonalizedThemeSpec): ThemeValidation {
             val key = "personalization.slots.$slot.variants.$id"
             path("$key.image", variant.image)
             path("$key.avatarFrameImage", variant.avatarFrameImage)
+            path("$key.slotBorder.image", variant.slotBorder.image)
+            if (slot == PLAYER_SLOT_FRAME_SLOT) warnings += variant.slotBorder.warnings("$key.slotBorder")
             color("$key.borderColor", variant.borderColor)
             path("$key.content.avatarImage", variant.content.avatarImage)
             if (variant.borderWidth !in 0..6) warnings += "个性化描边宽度已限制为 0..6: $key"
@@ -160,6 +174,7 @@ data class PersonalizedThemeCatalog(
 
 private const val PERSONALIZED_ASSET_MAX_BYTES = 32L * 1024 * 1024
 private const val PERSONALIZED_ASSETS_MAX_BYTES = 128L * 1024 * 1024
+private const val PERSONALIZED_CATALOG_MAX_VARIANTS = 256
 
 /** IO 阶段调用一次并缓存；资源缺失、越界、超限或 IO 失败只关闭个性化。 */
 fun personalizedThemeCatalog(dir: File, spec: PersonalizedThemeSpec): PersonalizedThemeCatalog? =
@@ -171,6 +186,7 @@ internal fun personalizedThemeCatalog(
     if (!validatePersonalizedTheme(spec).isValid) return null
     val safe = spec.sanitized()
     if (safe.platformPackId.isEmpty() || !allowEmptyVariants && safe.slots.values.all { it.variants.isEmpty() }) return null
+    require(safe.slots.values.sumOf { it.variants.size } <= PERSONALIZED_CATALOG_MAX_VARIANTS)
     val root = dir.toPath().toRealPath()
     fun checkedPath(relative: String): Path {
         require(isSafePersonalizedThemeAssetPath(relative))

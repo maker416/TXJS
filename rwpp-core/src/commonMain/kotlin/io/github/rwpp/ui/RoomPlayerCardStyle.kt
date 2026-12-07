@@ -43,6 +43,8 @@ import io.github.rwpp.game.ConnectingPlayer
 import io.github.rwpp.game.GameRoom
 import io.github.rwpp.game.Player
 import io.github.rwpp.theme.ArtThemeController
+import io.github.rwpp.theme.OfficialShopArt
+import io.github.rwpp.theme.PersonalizedAppearanceController
 import io.github.rwpp.theme.RoomPlayerCardContentSpec
 import io.github.rwpp.theme.RoomPlayerCardSpec
 import io.github.rwpp.theme.RoomPlayerSizingSpec
@@ -142,7 +144,14 @@ internal fun RowScope.RoomPlayerCardBody(
             ) {
                 val theme = ArtThemeController.activeTheme
                 val file = remember(theme, content.avatarImage) { roomThemeAsset(content.avatarImage) }
-                val frame = remember(theme, avatar.frameImage) { roomThemeAsset(avatar.frameImage) }
+                val shopTheme = OfficialShopArt.theme
+                val worn = PersonalizedAppearanceController.shopOutfit(player, room)
+                val shopFrame = OfficialShopArt.variant(worn, "room.player.frame")?.avatarFrameImage.orEmpty()
+                val personalFrame = PersonalizedAppearanceController.variantFor(player, "room.player.frame")?.avatarFrameImage.orEmpty()
+                val frame = remember(theme, avatar.frameImage, shopFrame, shopTheme, personalFrame) {
+                    roomThemeAsset(shopFrame, shopTheme) ?: roomThemeAsset(personalFrame, theme)
+                        ?: roomThemeAsset(avatar.frameImage, theme)
+                }
                 var loaded by remember(theme, file) { mutableStateOf(false) }
                 var frameLoaded by remember(theme, frame) { mutableStateOf(false) }
                 val accountAvatar = roomPlayerAccountAvatar(player, room)

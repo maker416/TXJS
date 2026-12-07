@@ -711,7 +711,7 @@ class RoomArtThemeUiTest {
             waitUntil { onAllNodesWithText(readI18n("playerCard.addFriend")).fetchSemanticsNodes().isNotEmpty() }
             onNodeWithText("@verified-guest", substring = true).assertIsDisplayed()
             onNodeWithText(readI18n("friends.online")).assertIsDisplayed()
-            onNodeWithText(readI18n("playerCard.preview")).assertDoesNotExist()
+            onNode(hasText("试穿装扮") or hasText("Try on cosmetics")).assertDoesNotExist()
             runOnIdle { FriendsSession.friends.add(FriendItem(RoomIdentityController.playerAccountFor(remote, room)!!)) }
             onNodeWithText(readI18n("playerCard.sendMessage")).performClick()
             waitUntil { UI.showFriendsView && FriendsSession.activePeer?.id == 84L }
@@ -1487,7 +1487,7 @@ class RoomArtThemeUiTest {
         File(output, "README.txt").writeText("Real Compose waiting-room UI with offline engine test data. Player card text is static theme content. These are logical viewport captures, not Android device or multiplayer-game validation.\n")
     }
 
-    @Test fun localRoomPackLayersSlotArtAndOffersItsEquippedCardCosmetics() = runDesktopComposeUiTest(width = 720, height = 520) {
+    @Test fun localRoomPackRendersSlotArtAndTheAppliedPlayerCardFrame() = runDesktopComposeUiTest(width = 720, height = 520) {
         val panelColor = 0xFF29A04B.toInt()
         val frameColor = 0xFFFF4095.toInt()
         fun framePng(width: Int, height: Int, thickness: Int): ByteArray {
@@ -1532,15 +1532,9 @@ class RoomArtThemeUiTest {
 
         runOnIdle { showCard = true }
         waitForColor("player-card", frameColor)
-        onNodeWithText(readI18n("playerCard.preview")).performClick()
-        waitUntil { onAllNodes(hasText(id) and isSelected()).fetchSemanticsNodes().size == 2 }
-        onNodeWithText(readI18n("playerCard.outpost")).performClick().assertIsSelected()
-        onNodeWithText(readI18n("playerCard.endPreview")).performClick()
-        onNodeWithText(readI18n("playerCard.preview")).performClick()
-        waitUntil { onAllNodes(hasText(id) and isSelected()).fetchSemanticsNodes().size == 2 }
     }
 
-    @Test fun playerCardTryOnRestoresTheEquippedAppearance() = runDesktopComposeUiTest(width = 720, height = 520) {
+    @Test fun ownPlayerCardShowsTheWardrobeWithoutTryOn() = runDesktopComposeUiTest(width = 720, height = 520) {
         localPlayer = player("Northstar", 0, 0, host = true)
         val portrait = File("../examples/themes/pelagic-atlas/icon.png").readBytes()
         val requests = fakeAccountAvatars { portrait }
@@ -1551,31 +1545,21 @@ class RoomArtThemeUiTest {
         onNodeWithText(readI18n("playerCard.hostBadge")).assertIsDisplayed()
         val card = onNodeWithTag("player-card")
         val directory = File("../build/artifacts/player-card").apply { mkdirs() }
-        ImageIO.write(card.captureToImage().toAwtImage(), "png", File(directory, "outpost.png"))
-        onNodeWithText(readI18n("playerCard.preview")).performClick()
-        onNodeWithText(readI18n("playerCard.aurora")).performClick()
-        onNodeWithText(readI18n("playerCard.prism")).performClick()
-        onNodeWithText(readI18n("playerCard.aurora")).assertIsSelected()
-        onNodeWithText(readI18n("playerCard.prism")).assertIsSelected()
-        ImageIO.write(card.captureToImage().toAwtImage(), "png", File(directory, "try-on.png"))
-        onNodeWithText(readI18n("playerCard.endPreview")).performClick()
-        onNodeWithText(readI18n("playerCard.preview")).performClick()
-        onNodeWithText(readI18n("playerCard.outpost")).assertIsSelected()
-        onNodeWithText(readI18n("playerCard.alloy")).assertIsSelected()
+        ImageIO.write(card.captureToImage().toAwtImage(), "png", File(directory, "default.png"))
+        onNodeWithText(readI18n("account.wardrobeSection")).assertIsDisplayed().assertHasClickAction()
+        onNode(hasText("试穿装扮") or hasText("Try on cosmetics")).assertDoesNotExist()
         runOnIdle { AccountSession.applyLoggedOutPreview() }
         onNodeWithText(readI18n("friends.goLogin")).assertIsDisplayed()
-        onNodeWithText(readI18n("playerCard.previewTitle")).assertDoesNotExist()
+        onNodeWithText(readI18n("account.wardrobeSection")).assertDoesNotExist()
         onNodeWithText("@northstar").assertDoesNotExist()
     }
 
-    @Test fun compactPlayerCardKeepsLongIdentityAndFrameControlsReachable() = runDesktopComposeUiTest(width = 320, height = 300) {
+    @Test fun compactPlayerCardKeepsLongIdentityAndWardrobeReachable() = runDesktopComposeUiTest(width = 320, height = 300) {
         localPlayer = player("Northstar · Expedition Squadron", 0, 0, host = true)
         runOnIdle { AccountSession.applyPreview(previewAvatarUser(false)) }
         show { PlayerCardContent(localPlayer, room) {} }
         onNodeWithText(localPlayer.name).assertIsDisplayed()
-        onNodeWithText(readI18n("playerCard.preview")).performClick()
-        onNodeWithTag("player-card").performTouchInput { swipeUp() }
-        onNodeWithText(readI18n("playerCard.prism")).assertIsDisplayed().performClick().assertIsSelected()
+        onNodeWithText(readI18n("account.wardrobeSection")).performScrollTo().assertIsDisplayed().assertHasClickAction()
         onNodeWithContentDescription(readI18n("common.close")).performScrollTo().assertIsDisplayed()
     }
 

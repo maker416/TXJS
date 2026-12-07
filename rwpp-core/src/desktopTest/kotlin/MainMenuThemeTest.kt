@@ -30,6 +30,9 @@ import io.github.rwpp.AppContext
 import io.github.rwpp.LocalWindowManager
 import io.github.rwpp.account.AccountSession
 import io.github.rwpp.account.FriendsSession
+import io.github.rwpp.account.OfficialShopSession
+import io.github.rwpp.account.OfficialShopVisibility
+import io.github.rwpp.config.resolveOpenPlatformUrl
 import io.github.rwpp.appKoin
 import io.github.rwpp.config.Settings
 import io.github.rwpp.i18n.i18nTable
@@ -39,8 +42,10 @@ import io.github.rwpp.koinInit
 import io.github.rwpp.logger
 import io.github.rwpp.net.LatestVersionProfile
 import io.github.rwpp.net.Net
+import io.github.rwpp.net.account.AccountUser
 import io.github.rwpp.theme.ArtThemeController
 import io.github.rwpp.theme.MENU_BUTTON_IDS
+import io.github.rwpp.theme.OfficialShopArt
 import io.github.rwpp.ui.UI
 import io.github.rwpp.ui.UIProvider
 import io.github.rwpp.ui.LauncherPage
@@ -50,7 +55,12 @@ import io.github.rwpp.ui.resetNavigation
 import io.github.rwpp.ui.navigateBack
 import io.github.rwpp.widget.RWPPTheme
 import io.github.rwpp.widget.WindowManager
+import kotlinx.coroutines.runBlocking
 import net.peanuuutz.tomlkt.Toml
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okio.Buffer
 import org.koin.compose.KoinContext
 import org.koin.core.context.startKoin
 import org.koin.core.context.stopKoin
@@ -70,10 +80,12 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/** 在真实主菜单上测量按钮、检查描边像素与点击行为，不启动游戏或发网络请求。 */
+/** 在真实主菜单上测量按钮、检查描边像素与点击行为，网络响应由本地夹具提供。 */
 @OptIn(ExperimentalTestApi::class)
 class MainMenuThemeTest {
     private lateinit var themesRoot: File
+    private var previousShopVisibility = false
+    private val http = OkHttpClient()
 
     @BeforeTest
     fun setup() {
@@ -94,11 +106,16 @@ class MainMenuThemeTest {
         i18nTable = Toml.parseToTomlTable(File("src/commonMain/composeResources/files/bundle_zh.toml").readText())
         themesRoot = Files.createTempDirectory("rwpp-menu-theme-").toFile()
         ArtThemeController.themeRootOverride = themesRoot
+        previousShopVisibility = OfficialShopVisibility.visible
+        OfficialShopVisibility.record(resolveOpenPlatformUrl(), true)
     }
 
     @AfterTest
     fun tearDown() {
-        SwingUtilities.invokeAndWait { resetNavigation(LauncherPage.MainMenu) }
+        SwingUtilities.invokeAndWait {
+            OfficialShopVisibility.record(resolveOpenPlatformUrl(), previousShopVisibility)
+            resetNavigation(LauncherPage.MainMenu)
+        }
         ArtThemeController.apply(null)
         ArtThemeController.themeRootOverride = null
         UI.latestVersionProfile = null
@@ -108,6 +125,68 @@ class MainMenuThemeTest {
         koinInit = false
         themesRoot.deleteRecursively()
     }
+
+    @Test
+    fun hiddenShopEntryTracksVisibilityInTheCompactThemedMenu() = runDesktopComposeUiTest(width = 430, height = 650) {
+        activate("[menu.layout]\norientation = \"vertical\"")
+        menu()
+        val shop = onNodeWithTag("launcher-decoration-shop")
+        shop.assertIsDisplayed()
+        runOnIdle { OfficialShopVisibility.record(resolveOpenPlatformUrl(), false) }
+        shop.assertDoesNotExist()
+        onNodeWithTag("launcher-theme-manager").assertIsDisplayed()
+        runOnIdle { OfficialShopVisibility.record(resolveOpenPlatformUrl(), true) }
+        shop.assertIsDisplayed()
+    }
+
+    @Test
+    fun homepageAvatarShowsDownloadedEquippedFrameAndRemovesItOnUnequip() =
+        runDesktopComposeUiTest(width = 1280, height = 720) {
+            MockWebServer().use { server ->
+                val platform = server.url("/").newBuilder().host("127.0.0.1").build().toString().trimEnd('/')
+                val platformProperty = "rwjs.openPlatform.url"
+                val previousPlatform = System.setProperty(platformProperty, platform)
+                val slot = "room.player.frame"
+                val frameId = "i523af71782db59434d7a7891236d344b"
+                val equipped = """{"data":{"owned":["$frameId"],"equipped":{"$slot":"$frameId"}}}"""
+                val unequipped = """{"data":{"owned":["$frameId"],"equipped":{}}}"""
+                val frameColor = 0xFF285AB4.toInt()
+                try {
+                    runOnIdle {
+                        AccountSession.applyPreview(AccountUser(42, "alice", nickname = "Alice", accountId = "42"))
+                        AccountSession.networkEnabled = true
+                    }
+                    server.enqueue(MockResponse().setBody(equipped))
+                    runBlocking { OfficialShopSession.refreshWardrobe(platform) }
+                    assertEquals(frameId, OfficialShopSession.wardrobe?.equipped?.get(slot))
+                    menu()
+                    val avatar = onNodeWithTag("launcher-account-avatar", useUnmergedTree = true).assertIsDisplayed()
+                    val initial = avatar.captureToImage().toAwtImage()
+                    assertTrue(!containsColor(initial, frameColor))
+
+                    val catalog = checkNotNull(javaClass.getResourceAsStream("/official-shop/catalog.json"))
+                        .bufferedReader().use { it.readText() }
+                    val archive = checkNotNull(javaClass.getResourceAsStream("/official-shop/official-v1.zip"))
+                        .use { it.readBytes() }
+                    server.enqueue(MockResponse().setBody(catalog))
+                    server.enqueue(MockResponse().setBody(Buffer().write(archive)))
+                    runBlocking { OfficialShopArt.refresh() }
+                    assertEquals("1", OfficialShopArt.theme?.spec?.theme?.version)
+                    waitUntil(timeoutMillis = 10_000) { containsColor(avatar.captureToImage().toAwtImage(), frameColor) }
+
+                    server.enqueue(MockResponse().setBody(unequipped))
+                    runBlocking { OfficialShopSession.equip(platform, slot, "") }
+                    waitUntil(timeoutMillis = 10_000) { samePixels(initial, avatar.captureToImage().toAwtImage()) }
+
+                    server.enqueue(MockResponse().setBody(equipped))
+                    runBlocking { OfficialShopSession.equip(platform, slot, frameId) }
+                    waitUntil(timeoutMillis = 10_000) { containsColor(avatar.captureToImage().toAwtImage(), frameColor) }
+                } finally {
+                    if (previousPlatform == null) System.clearProperty(platformProperty)
+                    else System.setProperty(platformProperty, previousPlatform)
+                }
+            }
+        }
 
     @Test
     fun gameplayHallEntrySitsBesideGameButtonsAndOpensTheHall() = runDesktopComposeUiTest(width = 1280, height = 720) {
@@ -298,6 +377,11 @@ class MainMenuThemeTest {
             button(it).performClick()
         }
         onNodeWithContentDescription(readI18n("menu.friends")).performClick()
+        onNodeWithTag("launcher-decoration-shop").assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
+        runOnIdle {
+            assertEquals(LauncherPage.DecorationShop, launcherPage)
+            navigateBack()
+        }
         button("menu.home.resources").performSemanticsAction(SemanticsActions.OnClick) { action ->
             action()
         }
@@ -645,6 +729,7 @@ class MainMenuThemeTest {
     private fun <T> stub(type: Class<T>): T = Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, _ ->
         when (method.name) {
             "getKoin" -> appKoin
+            "getClient" -> http
             "isDesktop" -> true
             else -> when (method.returnType) {
                 java.lang.Boolean.TYPE -> false

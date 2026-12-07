@@ -66,6 +66,12 @@ class GameRoomImpl(private val game: GameImpl) : GameRoom {
         set(value) { GameEngine.t().bU.aA.l = value }
     override val randomSeed: Int
         get() = GameEngine.t().bU.aA.q
+    override val networkRoomServerId: String?
+        get() {
+            val engine = GameEngine.t()
+            return if (!engine.bU.C || isSinglePlayerGame) null
+                else if (engine.bU.D) engine.bN.networkServerId else engine.bU.U
+        }
     override val mapType: MapType
         get() = MapType.entries[GameEngine.t().bU.aA.a.ordinal]
     override var selectedMap: GameMap

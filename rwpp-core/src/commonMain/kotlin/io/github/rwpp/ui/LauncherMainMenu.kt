@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -51,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.rwpp.AppContext
 import io.github.rwpp.account.AccountSession
+import io.github.rwpp.account.OfficialShopVisibility
 import io.github.rwpp.account.FriendsSession
 import io.github.rwpp.coil.AccountAvatar
 import io.github.rwpp.coreVersion
@@ -277,6 +279,19 @@ internal fun LauncherMainMenu(
             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 LauncherAccountEntry(account, compact = short || narrow, modifier = Modifier.weight(1f, fill = false))
                 LauncherFriendsEntry(friends)
+                if (OfficialShopVisibility.visible) {
+                    if (narrow) {
+                        IconButton(onClick = { navigateTo(LauncherPage.DecorationShop) }, modifier = Modifier.testTag("launcher-decoration-shop")) {
+                            Icon(Icons.Default.ShoppingCart, readI18n("shop.title"), tint = MenuMuted)
+                        }
+                    } else {
+                        TextButton(onClick = { navigateTo(LauncherPage.DecorationShop) }, modifier = Modifier.testTag("launcher-decoration-shop")) {
+                            Icon(Icons.Default.ShoppingCart, null, Modifier.size(20.dp), tint = MenuMuted)
+                            Spacer(Modifier.width(6.dp))
+                            Text(readI18n("shop.title"), color = MenuMuted, maxLines = 1)
+                        }
+                    }
+                }
                 IconButton(onClick = extension, modifier = Modifier.testTag("launcher-theme-manager")) {
                     Icon(painterResource(Res.drawable.extension_30), readI18n("menu.extension"),
                         Modifier.size(24.dp), tint = MenuMuted)
@@ -536,8 +551,10 @@ private fun LauncherAccountEntry(onClick: () -> Unit, compact: Boolean, modifier
             if (AccountSession.loggedIn) {
                 AccountAvatarBox(
                     name, size = if (compact) 48.dp else 60.dp,
+                    modifier = Modifier.testTag("launcher-account-avatar"),
                     avatar = AccountSession.user?.let { AccountAvatar(it.id, it.hasAvatar, AccountSession.avatarVersion) },
                     online = true,
+                    showEquippedFrame = true,
                 )
             } else {
                 Box(

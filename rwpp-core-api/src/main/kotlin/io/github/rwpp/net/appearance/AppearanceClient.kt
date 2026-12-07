@@ -42,7 +42,11 @@ data class VerifiedAppearanceMember(
     val name: String,
     @SerialName("account_id") val accountId: String,
     @SerialName("expires_at") val expiresAt: Long,
+    val equipped: Map<String, String> = emptyMap(),
 )
+
+@Serializable
+data class ShopRoomOutfit(val equipped: Map<String, String> = emptyMap(), @SerialName("expires_at") val expiresAt: Long)
 
 @Serializable
 data class VerifiedAppearanceRoster(
@@ -161,6 +165,17 @@ class AppearanceClient(baseUrl: String, http: OkHttpClient = OkHttpClient()) {
             .addQueryParameter("observer_token", observerToken).build()).build())
             ?: throw IOException("Identity roster unavailable")
         return json.decodeFromJsonElement(VerifiedAppearanceRoster.serializer(), data)
+    }
+
+    @Serializable private data class RoomRefs(val refs: Map<String, String>)
+    @Serializable private data class RoomOutfits(val members: Map<String, ShopRoomOutfit>)
+
+    fun publicOutfits(refs: Map<String, String>): Map<String, ShopRoomOutfit> {
+        require(refs.size in 1..64)
+        val body = json.encodeToString(RoomRefs.serializer(), RoomRefs(refs))
+        val data = read(Request.Builder().url(url("api/v1/shop/room-display").build())
+            .post(body.toRequestBody(JSON_TYPE)).build()) ?: return emptyMap()
+        return json.decodeFromJsonElement(RoomOutfits.serializer(), data).members
     }
 
     fun resolve(packId: String, catalogHash: String, accounts: List<String>, gameAppId: String? = null): AppearanceResolution {

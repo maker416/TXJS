@@ -113,6 +113,40 @@ class RoomIdentityPlayerAccountsTest {
     }
 
     @Test
+    fun nativeHostAndAnonymousLanClientUseTheSameRoomKeyAndQuickHostRetainsItsCode() = runBlocking {
+        RoomIdentityController.stopPublishing()?.join()
+        val uuid = "3fa85f64-5717-4562-b3fc-2c963f66afa6"
+        val native = stub(GameRoom::class.java) { method -> when (method) {
+            "isSinglePlayerGame" -> false
+            "getNetworkRoomServerId" -> uuid
+            "getRandomSeed" -> 12345
+            "getLocalPlayer" -> self.player
+            "getPlayers" -> members
+            else -> error(method)
+        } }
+        // The native host can open a waiting room without a client join callback.
+        RoomIdentityController.bindNativeRoom(native)
+        RoomIdentityController.prefetchPlayerCards(native)
+        fun lastKeys() = requests.last { it.url.encodedPath.endsWith("/roomid/lookup") }.url.queryParameterValues("room_key")
+        val hostKey = assertNotNull(io.github.rwpp.net.roomid.nativeRoomIdentityKey(uuid, 12345))
+        assertEquals(listOf(hostKey), lastKeys())
+
+        AccountSession.applyLoggedOutPreview()
+        AccountSession.networkEnabled = true
+        for (address in listOf("192.168.1.3", "1.2.3.4:5123", "server.example.net:5123")) {
+            RoomIdentityController.onJoiningRoom(address, null)
+            RoomIdentityController.bindNativeRoom(native)
+            RoomIdentityController.prefetchPlayerCards(native)
+            assertEquals(listOf(hostKey), lastKeys())
+        }
+        RoomIdentityController.onJoiningRoom("Qnews", null, quickHost = true)
+        RoomIdentityController.addRoomCodeKey("Q12345")
+        RoomIdentityController.bindNativeRoom(native)
+        RoomIdentityController.prefetchPlayerCards(native)
+        assertEquals(listOf("code:Q12345"), lastKeys())
+    }
+
+    @Test
     fun publicCardUsesPublishedUsernameAndCachesPublicProfile() = runBlocking {
         RoomIdentityController.prefetchPlayerCards(room)
         val user = assertNotNull(RoomIdentityController.playerAccountFor(remote.player, room))
@@ -343,6 +377,45 @@ class RoomIdentityPlayerAccountsTest {
             "登出作废代次后，不继续处理剩余成员")
     }
 
+    @Test
+    fun anonymousOutfitFollowsUniquePublicationAndCurrentConnectionOnly() = runBlocking {
+        AccountSession.applyLoggedOutPreview()
+        AccountSession.networkEnabled = true
+        val worn = mapOf("room.player.frame" to "prism")
+        val until = System.currentTimeMillis() / 1000 + 15
+        val previous = RoomIdentityController.readOutfits
+        var published = true
+        try {
+            response = { request -> if (request.url.encodedPath.endsWith("/lookup")) {
+                val entries = if (published) """{"user_id":2,"username":"bob","nickname":"","display_ref":"guestref"}""" else ""
+                Reply("""{"users":[$entries]}""")
+            } else defaultResponse(request) }
+            RoomIdentityController.readOutfits = { _, refs ->
+                assertEquals(mapOf("guestref" to "Guest"), refs)
+                mapOf("guestref" to io.github.rwpp.net.appearance.ShopRoomOutfit(worn, until))
+            }
+            RoomIdentityController.prefetchPlayerCards(room)
+            assertEquals(worn, RoomIdentityController.outfitFor(remote.player, room, until - 1))
+            assertNull(RoomIdentityController.outfitFor(remote.player, room, until))
+            assertTrue(requests.none { it.header("Authorization") != null || it.header("X-App-Key") != null })
+            assertEquals(0, count("/api/v1/users/lookup"))
+            remote.slot += 1
+            assertNull(RoomIdentityController.outfitFor(remote.player, room, until - 1))
+            RoomIdentityController.prefetchPlayerCards(room)
+            assertEquals(worn, RoomIdentityController.outfitFor(remote.player, room, until - 1))
+            members = members + Member("Guest", "duplicate").player
+            RoomIdentityController.prefetchPlayerCards(room)
+            assertNull(RoomIdentityController.outfitFor(remote.player, room, until - 1))
+            members = listOf(self.player, remote.player)
+            RoomIdentityController.prefetchPlayerCards(room)
+            published = false
+            RoomIdentityController.prefetchPlayerCards(room)
+            assertNull(RoomIdentityController.outfitFor(remote.player, room, until - 1))
+        } finally {
+            RoomIdentityController.readOutfits = previous
+        }
+    }
+
     private fun count(path: String) = requests.count { it.url.encodedPath == path }
 
     private fun defaultResponse(request: Request): Reply = when (request.url.encodedPath) {
@@ -380,10 +453,11 @@ class RoomIdentityPlayerAccountsTest {
 
     private data class Reply(val body: String, val code: Int = 200)
 
-    private class Member(@Volatile var name: String, @Volatile var connectionId: String, val ai: Boolean = false) {
+    private class Member(@Volatile var name: String, @Volatile var connectionId: String, val ai: Boolean = false, var slot: Int = 0) {
         val player: Player = stub(Player::class.java) { method -> when (method) {
             "getName" -> name
             "getConnectHexId" -> connectionId
+            "getSpawnPoint" -> slot
             "isAI" -> ai
             else -> error("Unexpected player access: $method")
         } }

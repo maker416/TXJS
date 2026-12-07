@@ -12,6 +12,8 @@ import io.github.rwpp.net.RoomJoinType
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import kotlin.test.assertNull
+import kotlin.test.assertNotEquals
 
 class RoomIdentityKeysTest {
 
@@ -45,6 +47,21 @@ class RoomIdentityKeysTest {
     @Test
     fun domainAddressGetsAddrKey() {
         assertEquals(listOf("addr:game.example.org:7777"), identityKeysForAddress("game.example.org:7777"))
+    }
+
+    @Test
+    fun nativeRoomIsSharedAcrossAddressesButChangesOnRehost() {
+        val id = "3fa85f64-5717-4562-b3fc-2c963f66afa6"
+        val key = nativeRoomIdentityKey(id, 120345)
+        assertTrue(key != null && key.matches(Regex("game:[a-f0-9]{64}")))
+        assertEquals(key, nativeRoomIdentityKey(id.uppercase(), 120345))
+        assertNotEquals(key, nativeRoomIdentityKey(id, 120346))
+        assertNotEquals(key, nativeRoomIdentityKey("3fa85f64-5717-4562-b3fc-2c963f66afa7", 120345))
+        assertNull(nativeRoomIdentityKey(id, 0))
+        assertNull(nativeRoomIdentityKey("unknown", 120345))
+        for (address in listOf("192.168.1.3:5123", "10.0.0.2", "172.16.5.4", "127.0.0.1", "100.64.3.5", "host.local")) {
+            assertTrue(identityKeysForAddress(address).isEmpty(), address)
+        }
     }
 
     @Test

@@ -142,6 +142,7 @@ object ArtThemeController {
     internal var themeRootOverride: File? = null
 
     private val themesRoot: File get() = themeRootOverride ?: File(themeDir)
+    internal val shopCacheRoot: File get() = File(themesRoot, ".official-shop")
     internal val onlineGameCacheRoot: File get() = File(themesRoot, ".online-game-packs")
 
     /** 运行期按真实目录核对，不能把早期扫描时缺少游戏资源的结果永久缓存为 null。 */

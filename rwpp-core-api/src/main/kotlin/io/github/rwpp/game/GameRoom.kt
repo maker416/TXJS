@@ -23,6 +23,8 @@ interface GameRoom {
     val localPlayer: Player
     val sharedControl: Boolean
     val randomSeed: Int
+    /** Native host UUID sent in preregistration, available after the network session starts. */
+    val networkRoomServerId: String? get() = null
     val mapType: MapType
     var selectedMap: GameMap
     var displayMapName: String

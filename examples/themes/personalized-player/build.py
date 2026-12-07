@@ -31,8 +31,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--pack-id", required=True, type=uuid.UUID)
     args = parser.parse_args()
-    root = Path(__file__).resolve().parents[3]
-    output = root / "build" / "artifacts" / "personalized-player"
+    example = Path(__file__).resolve().parent
+    output = example.parents[2] / "build" / "artifacts" / "personalized-player"
     output.mkdir(parents=True, exist_ok=True)
     manifest = f'''[theme]
 id = "personalized-player"
@@ -84,7 +84,7 @@ cells = [{{ text = "此美术包的作者", contentColor = "#B8D8FF" }}]
         archive.writestr("theme.toml", manifest.encode("utf-8"))
         archive.writestr("players/gold.png", background((255, 209, 102)))
         archive.writestr("players/blue.png", background((110, 175, 255)))
-        artwork = root / "rwpp-core/src/commonMain/composeResources/drawable"
+        artwork = example / "artwork"
         archive.write(artwork / "player_card_aurora.jpg", "players/aurora.jpg")
         archive.write(artwork / "player_frame_prism.png", "players/prism.png")
     print(target)

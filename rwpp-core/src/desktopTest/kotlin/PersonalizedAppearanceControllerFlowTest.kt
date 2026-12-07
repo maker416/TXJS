@@ -39,6 +39,7 @@ import io.github.rwpp.game.map.MapType
 import io.github.rwpp.koinInit
 import io.github.rwpp.logger
 import io.github.rwpp.net.account.PublicUser
+import io.github.rwpp.net.Net
 import io.github.rwpp.net.account.AccountUser
 import io.github.rwpp.net.account.AccountApiClient
 import io.github.rwpp.net.appearance.AppearanceAssignment
@@ -50,9 +51,11 @@ import io.github.rwpp.net.appearance.IdentityChatCodec
 import io.github.rwpp.net.appearance.GameTestIdentity
 import io.github.rwpp.net.games.GameTestAccess
 import io.github.rwpp.net.games.OnlineGameArtBinding
+import io.github.rwpp.net.shop.OfficialShopClient
 import io.github.rwpp.ui.LauncherPage
 import io.github.rwpp.ui.resetNavigation
 import io.github.rwpp.ui.RoomPlayerTableRow
+import io.github.rwpp.ui.PlayerCardShowcase
 import io.github.rwpp.widget.RWPPTheme
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -79,6 +82,7 @@ import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
+import okio.Buffer
 import org.koin.core.context.startKoin
 import org.koin.core.context.stopKoin
 import org.koin.dsl.module
@@ -141,6 +145,7 @@ class PersonalizedAppearanceControllerFlowTest {
     @Volatile private var hideFromStrangers = false
     @Volatile private var gameScope: String? = null
     @Volatile private var boundCatalogOverride: String? = null
+    @Volatile private var publishedEquipment = mapOf("room.player.frame" to "verified_frame")
     private val packId = "01234567-89ab-cdef-0123-456789abcdef"
 
     @BeforeTest
@@ -184,6 +189,12 @@ class PersonalizedAppearanceControllerFlowTest {
             single { Settings(autoCheckUpdate = false, enableAnimations = false, language = "zh", launcherMusicVolume = 0f) }
             single { AccountPreferences(appKey = "ak_test") }
             single<Game> { game }
+            single<Net> {
+                val client = OkHttpClient()
+                stub(Net::class.java) { method, _ ->
+                    if (method == "getClient") client else error("Unexpected network access: $method")
+                }
+            }
         }) }.koin
         koinInit = true
         withContext(Dispatchers.Main) {
@@ -267,6 +278,20 @@ class PersonalizedAppearanceControllerFlowTest {
             assertTrue(ArtThemeController.apply("second"))
             assertNull(PersonalizedAppearanceController.variantFor(target.player, "room.player.background"))
         }
+    }
+
+    @Test
+    fun anonymousObserverReadsOfficialEquipmentWithoutAnActiveTheme() = runBlocking {
+        withContext(Dispatchers.Main) { ArtThemeController.apply(null) }
+        startController()
+        await { withContext(Dispatchers.Main) {
+            PersonalizedAppearanceController.shopOutfit(target.player, room)["room.player.frame"] == "verified_frame"
+        } }
+        withContext(Dispatchers.Main) {
+            target.slot += 1
+            assertTrue(PersonalizedAppearanceController.shopOutfit(target.player, room).isEmpty())
+        }
+        assertTrue(requests.none { it.requestUrl?.encodedPath == "/api/v1/identity/claims" })
     }
 
     @Test
@@ -454,6 +479,67 @@ class PersonalizedAppearanceControllerFlowTest {
     @Test
     fun productionRowsKeepTheSamePlayerAttributionAndFallbackAtNarrowWidth() = renderedRows(390, true)
 
+    @Test
+    fun goPublishedFourShopSlotsRenderIndependentlyOnActualRoomRowAndPlayerCard() =
+        runDesktopComposeUiTest(width = 680, height = 540) {
+            SingletonImageLoader.setUnsafe { context -> ImageLoader.Builder(context).build() }
+            publishedEquipment = emptyMap()
+            runOnIdle { ArtThemeController.apply(null) }
+            val platform = resolveOpenPlatformUrl()
+            val catalog = OfficialShopClient(platform).catalog()
+            OfficialShopArt.ensureRelease(assertNotNull(catalog.release), platform)
+            val productIds = catalog.items.associate { it.slot to it.id }
+            val slots = listOf(PLAYER_CARD_BACKGROUND_SLOT, "room.player.frame", PLAYER_SLOT_BACKGROUND_SLOT, PLAYER_SLOT_FRAME_SLOT)
+            assertEquals(slots.toSet(), productIds.keys)
+            startController()
+            setContent {
+                KoinContext(appKoin) { RWPPTheme(default = true) {
+                    Column(Modifier.fillMaxSize().background(Color(0xFF101820))) {
+                        ProductionPlayerRows(false)
+                        Column(Modifier.testTag("official-card")) {
+                            PlayerCardShowcase(target.player, account = null, avatar = null, online = null, ownCard = false,
+                                worn = PersonalizedAppearanceController.shopOutfit(target.player, room), dismiss = {})
+                        }
+                    }
+                } }
+            }
+            fun pixels(tag: String) = onNodeWithTag(tag, useUnmergedTree = true).captureToImage().toAwtImage()
+            val baseCard = pixels("official-card")
+            val fixtureBlue = 0xff285ab4.toInt()
+            fun coverBlue(image: BufferedImage): Int {
+                // The production card shades its background with two gradients. Sample clear space to the right of the portrait.
+                val right = image.getSubimage(image.width * 7 / 8, image.height / 4, image.width / 8, image.height / 3)
+                return right.getRGB(0, 0, right.width, right.height, null, 0, right.width).count { rgb ->
+                    val red = rgb ushr 16 and 255
+                    val green = rgb ushr 8 and 255
+                    val blue = rgb and 255
+                    blue > 95 && blue > red * 2 && blue > green * 1.6
+                }
+            }
+            val defaultCoverBlue = coverBlue(baseCard)
+            for (slot in slots) {
+                publishedEquipment = mapOf(slot to productIds.getValue(slot))
+                revision.incrementAndGet()
+                waitUntil(timeoutMillis = 15_000) {
+                    runOnIdle { PersonalizedAppearanceController.shopOutfit(target.player, room) == publishedEquipment }
+                }
+                waitUntil(timeoutMillis = 10_000) {
+                    when (slot) {
+                        PLAYER_CARD_BACKGROUND_SLOT -> coverBlue(pixels("official-card")) > defaultCoverBlue + 100
+                        "room.player.frame" -> colorCount(pixels("official-card"), fixtureBlue) > 150
+                        else -> {
+                            val row = pixels("room-player-2")
+                            val region = if (slot == PLAYER_SLOT_FRAME_SLOT)
+                                row.getSubimage(row.width / 4, 0, row.width / 2, 6)
+                            else row.getSubimage(8, row.height / 3, row.width / 12, row.height / 3)
+                            colorCount(region, fixtureBlue) > 20
+                        }
+                    }
+                }
+                assertEquals(0, colorCount(pixels("room-player-3"), fixtureBlue), "unassigned room row acquired $slot")
+            }
+        }
+
     private fun renderedRows(width: Int, compact: Boolean) = runDesktopComposeUiTest(width = width, height = 340) {
         resolutionLifetime = 10
         SingletonImageLoader.setUnsafe { context -> ImageLoader.Builder(context).build() }
@@ -540,6 +626,10 @@ class PersonalizedAppearanceControllerFlowTest {
             val path = request.requestUrl!!.encodedPath
             val now = System.currentTimeMillis() / 1000
             return when {
+                path == "/api/v1/shop/catalog" -> MockResponse().setBody(
+                    requireNotNull(javaClass.getResourceAsStream("/official-shop/catalog.json")).bufferedReader().use { it.readText() })
+                path == "/api/v1/shop/releases/1/archive" -> MockResponse().setBody(Buffer().write(
+                    requireNotNull(javaClass.getResourceAsStream("/official-shop/official-v1.zip")).use { it.readBytes() }))
                 path == "/api/v1/identity/servers/lookup" -> {
                     val scope = gameScope
                     if (scope == null) json("""{"server_id":"official-test"}""")
@@ -557,7 +647,8 @@ class PersonalizedAppearanceControllerFlowTest {
                     else {
                         val response = json(Json.encodeToString(VerifiedAppearanceRoster.serializer(), VerifiedAppearanceRoster(
                             "official-test", "room-test", "observer-connection", revision.get(), now + 12,
-                            listOf(VerifiedAppearanceMember("target-connection", target.slot, target.name, "101", now + 100),
+                            listOf(VerifiedAppearanceMember("target-connection", target.slot, target.name, "101", now + 100,
+                                    publishedEquipment),
                                 VerifiedAppearanceMember("other-connection", other.slot, other.name, "202", now + 100)),
                         )))
                         val gate = membersGate

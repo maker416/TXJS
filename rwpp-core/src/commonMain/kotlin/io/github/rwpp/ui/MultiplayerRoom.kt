@@ -116,6 +116,10 @@ import io.github.rwpp.projectVersion
 import io.github.rwpp.rwpp_core.generated.resources.Res
 import io.github.rwpp.rwpp_core.generated.resources.group_30
 import io.github.rwpp.scripts.Render
+import io.github.rwpp.theme.OfficialShopArt
+import io.github.rwpp.theme.PersonalizedAppearanceController
+import io.github.rwpp.theme.PLAYER_SLOT_FRAME_SLOT
+import io.github.rwpp.theme.PLAYER_SLOT_BACKGROUND_SLOT
 import io.github.rwpp.theme.ArtThemeController
 import io.github.rwpp.theme.RoomPlayerSpec
 import io.github.rwpp.theme.RoomProfileSpec
@@ -649,7 +653,24 @@ fun MultiplayerRoomView(isSandboxGame: Boolean = false, onExit: () -> Unit) {
                 RoomIdentityController.addRoomCodeKey(code)
             }
             // 单人/沙盒复用本视图，不做身份公示
-            if (!room.isSinglePlayerGame) RoomIdentityController.startPublishing()
+            if (!room.isSinglePlayerGame) {
+                RoomIdentityController.bindNativeRoom(room)
+                RoomIdentityController.startPublishing()
+            }
+        }
+    }
+
+    LaunchedEffect(room, AccountSession.user?.id) {
+        LauncherVisibility.visible.whileVisible {
+            if (!AccountSession.loggedIn) return@whileVisible
+            while (true) {
+                if (RoomSnapshotStore.shouldSample(game)) {
+                    try { io.github.rwpp.account.OfficialShopSession.refreshWardrobe() }
+                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (_: Exception) { /* Room display uses the last known equipment. */ }
+                }
+                delay(30_000)
+            }
         }
     }
 
@@ -662,7 +683,7 @@ fun MultiplayerRoomView(isSandboxGame: Boolean = false, onExit: () -> Unit) {
                 if (RoomSnapshotStore.shouldSample(game)) {
                     runCatching { RoomIdentityController.prefetchPlayerCards(room) }
                 }
-                delay(ROOM_CARD_PREFETCH_INTERVAL_MS)
+                delay(if (AccountSession.loggedIn) ROOM_CARD_PREFETCH_INTERVAL_MS else 5_000L)
             }
         }
     }
@@ -2956,9 +2977,16 @@ internal fun RoomPlayerTableRow(
     val options = remember(update, isDetector) { if (isDetector) emptyList() else game.getStartingUnitOptions() }
     val rowPadding = if (compact) 2.dp else 5.dp
     val style = roomThemeSpec().player
-    val frame = io.github.rwpp.theme.PersonalizedAppearanceController.variantFor(player, "room.player.frame")
-    val personalizedBackground = io.github.rwpp.theme.PersonalizedAppearanceController.variantFor(player, "room.player.background")
-    val themed = style != RoomPlayerSpec() || frame != null || personalizedBackground != null
+    val slotFrame = PersonalizedAppearanceController.variantFor(player, PLAYER_SLOT_FRAME_SLOT)
+    val legacyFrame = PersonalizedAppearanceController.variantFor(player, "room.player.frame")
+        ?.takeIf { it.avatarFrameImage.isBlank() }
+    val personalizedBackground = PersonalizedAppearanceController.variantFor(player, PLAYER_SLOT_BACKGROUND_SLOT)
+        ?: PersonalizedAppearanceController.variantFor(player, io.github.rwpp.theme.LEGACY_PLAYER_BACKGROUND_SLOT)
+    val worn = PersonalizedAppearanceController.shopOutfit(player, room)
+    val shopBackground = OfficialShopArt.variant(worn, PLAYER_SLOT_BACKGROUND_SLOT)
+    val shopFrame = OfficialShopArt.variant(worn, PLAYER_SLOT_FRAME_SLOT)
+    val themed = style != RoomPlayerSpec() || legacyFrame != null || personalizedBackground != null ||
+        slotFrame != null || shopBackground != null || shopFrame != null
     val shape = RoundedCornerShape(style.corner.dp)
     val slot = player.spawnPoint + 1
     val columns = roomPlayerColumnWeights(compact, style)
@@ -2971,11 +2999,13 @@ internal fun RoomPlayerTableRow(
                     .heightIn(min = style.sizing.minHeight.dp)
                     .clip(shape)
                     .then(if (themed) {
-                        Modifier.roomThemePaint(roomPlayerBackground(style, player, room),
-                            roomThemeColor(style.backgroundColor, Color.Transparent), shape, style.opacity,
-                            scale = roomThemeImageScale(style.backgroundScale), borderImage = style.borderImage)
-                            .roomThemeBorder(frame?.borderWidth ?: style.borderWidth,
-                                roomThemeColor(frame?.borderColor ?: style.borderColor, MaterialTheme.colorScheme.primary), shape)
+                        Modifier.shopRowDecoration(shopBackground, shopFrame ?: slotFrame, shape,
+                            background = roomPlayerBackground(style, player, room),
+                            color = roomThemeColor(style.backgroundColor, Color.Transparent), opacity = style.opacity,
+                            scale = roomThemeImageScale(style.backgroundScale), borderImage = style.borderImage,
+                            borderWidth = legacyFrame?.borderWidth ?: style.borderWidth,
+                            borderColor = roomThemeColor(legacyFrame?.borderColor ?: style.borderColor, MaterialTheme.colorScheme.primary),
+                            frameTheme = if (shopFrame != null) OfficialShopArt.theme else ArtThemeController.activeTheme)
                     } else Modifier.border(BorderStroke(2.dp, MaterialTheme.colorScheme.primary), shape))
                     .fillMaxWidth(style.sizing.widthPercent / 100f)
                     .testTag("room-player-$slot")
@@ -3118,7 +3148,8 @@ private fun RowScope.RoomPlayerCardActionCell(
 @Composable
 private fun isPlayerCardLit(player: Player, room: GameRoom): Boolean =
     player == room.localPlayer ||
-        RoomIdentityController.cardAvailability[player.name.trim()] == true
+        RoomIdentityController.cardAvailability[player.name.trim()] == true ||
+        PersonalizedAppearanceController.shopOutfit(player, room).isNotEmpty()
 
 /**
  * 名片按钮点击分派：点亮才打开名片弹窗；未点亮按当前状态提示原因——
@@ -3127,7 +3158,7 @@ private fun isPlayerCardLit(player: Player, room: GameRoom): Boolean =
 private fun onPlayerCardButtonClick(player: Player, room: GameRoom, onViewProfile: (Player) -> Unit) {
     val availability = RoomIdentityController.cardAvailability[player.name.trim()]
     when {
-        player == room.localPlayer || availability == true -> onViewProfile(player)
+        player == room.localPlayer || availability == true || PersonalizedAppearanceController.shopOutfit(player, room).isNotEmpty() -> onViewProfile(player)
         !AccountSession.loggedIn || !AccountSession.networkEnabled ->
             UI.showWarning(readI18n("playerCard.notLoggedIn", I18nType.RWPP))
         RoomIdentityController.featureUnavailable ->

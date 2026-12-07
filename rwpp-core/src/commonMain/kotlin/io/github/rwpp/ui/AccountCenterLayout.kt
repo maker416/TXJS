@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Face
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -40,6 +41,7 @@ import io.github.rwpp.i18n.readI18n
 internal enum class AccountCenterPage(val titleKey: String, val hintKey: String, val icon: ImageVector) {
     Profile("profileSection", "profilePageHint", Icons.Default.Person),
     Points("pointsSection", "pointsPageHint", Icons.Default.Star),
+    Wardrobe("wardrobeSection", "wardrobePageHint", Icons.Default.Face),
     Privacy("privacySection", "privacyPageHint", Icons.Default.Lock),
     Security("securitySection", "securityPageHint", Icons.Default.Settings),
 }

@@ -22,6 +22,7 @@ import java.util.concurrent.atomic.AtomicLong
 
 data class PaymentUiState(
     val visible: Boolean = false,
+    val openedFromShop: Boolean = false,
     val instance: Long = 0,
     val paymentId: String = "",
     val order: ClientPayment? = null,
@@ -41,7 +42,8 @@ object PaymentController {
     private val mutable = MutableStateFlow(PaymentUiState())
     val state: StateFlow<PaymentUiState> = mutable
     // Only a non-secret order/account reference survives the email-bind re-login, never credentials.
-    @Volatile private var resumeAfterLogin: Pair<String, String>? = null
+    private data class PendingLogin(val paymentId: String, val accountId: String, val fromShop: Boolean)
+    @Volatile private var resumeAfterLogin: PendingLogin? = null
 
     private data class Identity(
         val session: AccountSessionSnapshot,
@@ -71,10 +73,10 @@ object PaymentController {
         return PaymentSecurityClient(i.uasUrl, i.appKey, http) to PaymentClient(i.platformUrl, i.appKey, http)
     }
 
-    fun open(paymentId: String = "", passwordOnly: Boolean = false) {
+    fun open(paymentId: String = "", passwordOnly: Boolean = false, fromShop: Boolean = false) {
         resumeAfterLogin = null
         onAccountInvalidated()
-        mutable.value = PaymentUiState(visible = true, instance = epoch.get(), paymentId = paymentId)
+        mutable.value = PaymentUiState(visible = true, instance = epoch.get(), paymentId = paymentId, openedFromShop = fromShop)
         if (paymentId.isNotBlank()) load(paymentId) else if (passwordOnly) editPassword()
     }
 
@@ -85,7 +87,7 @@ object PaymentController {
 
     fun prepareEmailBinding() {
         val order = mutable.value.order
-        resumeAfterLogin = order?.let { it.id to it.payerAccountId }
+        resumeAfterLogin = order?.let { PendingLogin(it.id, it.payerAccountId, mutable.value.openedFromShop) }
         onAccountInvalidated()
     }
 
@@ -93,7 +95,7 @@ object PaymentController {
         val pending = resumeAfterLogin ?: return
         val account = AccountSession.user?.accountId ?: return
         resumeAfterLogin = null
-        if (pending.second == account && AccountSession.loggedIn) open(pending.first)
+        if (pending.accountId == account && AccountSession.loggedIn) open(pending.paymentId, fromShop = pending.fromShop)
     }
 
     fun onAccountInvalidated() {

@@ -8,6 +8,8 @@
 package io.github.rwpp.net.roomid
 
 import io.github.rwpp.net.RoomDescription
+import io.github.rwpp.io.HashUtils
+import io.github.rwpp.net.games.isPublicExpansionSyncEndpoint
 import io.github.rwpp.net.sync.CODE_PREFIX
 import io.github.rwpp.net.sync.SID_PREFIX
 import io.github.rwpp.net.sync.forAddress
@@ -24,6 +26,14 @@ const val MAX_IDENTITY_KEYS = 8
 
 /** 归一化后的小写 host（IPv4 或域名）；快速建房指令串等不合法 host 不匹配。 */
 private val ADDR_HOST_REGEX = Regex("^[a-z0-9][a-z0-9.\\-]*$")
+private val SERVER_UUID = Regex("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+
+/** 原版建房时生成 UUID 与随机种子，注册握手和服务器信息分别把它们发给本房所有客户端。 */
+fun nativeRoomIdentityKey(serverId: String?, seed: Int): String? {
+    val uuid = serverId?.lowercase() ?: return null
+    if (!SERVER_UUID.matches(uuid) || seed !in 1..1_000_000_000) return null
+    return "game:" + HashUtils.sha256("$uuid/$seed".toByteArray(Charsets.UTF_8))
+}
 
 /**
  * 由原始加入地址推导身份公示 key：
@@ -47,6 +57,9 @@ fun identityKeysForAddress(address: String): List<String> {
     if (!ADDR_HOST_REGEX.matches(host) || '.' !in host) return emptyList()
     val port = trimmed.substringAfter(':', "").trim()
         .toIntOrNull()?.takeIf { it in 1..65535 } ?: DEFAULT_GAME_PORT
+    // A private address or local DNS alias can describe a different host on every LAN.
+    if (host.all { it.isDigit() || it == '.' } && !isPublicExpansionSyncEndpoint("$host:$port") ||
+        host.endsWith(".local") || host.endsWith(".lan") || host.endsWith(".localhost") || host.endsWith(".home.arpa")) return emptyList()
     return listOf("$ADDR_PREFIX$host:$port")
 }
 

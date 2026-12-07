@@ -7,18 +7,13 @@
 
 package io.github.rwpp.ui
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -38,25 +33,23 @@ import io.github.rwpp.game.Player
 import io.github.rwpp.game.teamAlias
 import io.github.rwpp.i18n.readI18n
 import io.github.rwpp.net.account.PublicUser
-import io.github.rwpp.rwpp_core.generated.resources.Res
-import io.github.rwpp.rwpp_core.generated.resources.player_card_aurora
-import io.github.rwpp.rwpp_core.generated.resources.player_card_outpost
-import io.github.rwpp.rwpp_core.generated.resources.player_frame_prism
+import io.github.rwpp.theme.LEGACY_PLAYER_BACKGROUND_SLOT
+import io.github.rwpp.theme.OfficialShopArt
+import io.github.rwpp.theme.PLAYER_CARD_BACKGROUND_SLOT
+import io.github.rwpp.theme.PLAYER_SLOT_BACKGROUND_SLOT
+import io.github.rwpp.theme.PLAYER_SLOT_FRAME_SLOT
 import io.github.rwpp.theme.ArtThemeController
 import io.github.rwpp.theme.PersonalizedAppearanceController
 import io.github.rwpp.theme.PersonalizedVariantSpec
-import org.jetbrains.compose.resources.DrawableResource
-import org.jetbrains.compose.resources.painterResource
 
 private val Brass = Color(0xFFEAC58C)
 private val Ink = Color(0xFF122329)
 private val Silver = Color(0xFFB8C7C8)
 
 private data class CardCosmetic(
-    val label: String,
-    val art: DrawableResource? = null,
     val variant: PersonalizedVariantSpec? = null,
     val packImage: String = "",
+    val source: ArtThemeController.LoadedTheme? = null,
 )
 
 @Composable
@@ -66,38 +59,32 @@ internal fun PlayerCardShowcase(
     avatar: AccountAvatar?,
     online: Boolean?,
     ownCard: Boolean,
+    worn: Map<String, String>,
     dismiss: () -> Unit,
 ) {
-    val canPreview = ownCard && account != null
-    val equippedCover = PersonalizedAppearanceController.variantFor(player, "room.player.background")
+    val equippedCover = PersonalizedAppearanceController.variantFor(player, PLAYER_CARD_BACKGROUND_SLOT)
+        ?: PersonalizedAppearanceController.variantFor(player, LEGACY_PLAYER_BACKGROUND_SLOT)
     val equippedFrame = PersonalizedAppearanceController.variantFor(player, "room.player.frame")
-    val standardCover = CardCosmetic(readI18n("playerCard.outpost"), Res.drawable.player_card_outpost)
-    val standardFrame = CardCosmetic(readI18n("playerCard.alloy"))
     val theme = ArtThemeController.activeTheme
     val style = roomThemeSpec().player.card
     val packCover = remember(theme, style.coverImage) {
-        roomThemeAsset(style.coverImage)?.let { CardCosmetic(theme?.spec?.theme?.name.orEmpty(), packImage = style.coverImage) }
+        roomThemeAsset(style.coverImage)?.let { CardCosmetic(packImage = style.coverImage) }
     }
     val packFrame = remember(theme, style.avatar.frameImage) {
-        roomThemeAsset(style.avatar.frameImage)?.let { CardCosmetic(theme?.spec?.theme?.name.orEmpty(), packImage = style.avatar.frameImage) }
+        roomThemeAsset(style.avatar.frameImage)?.let { CardCosmetic(packImage = style.avatar.frameImage) }
     }
-    var preview by remember { mutableStateOf(false) }
-    var coverChoice by remember { mutableStateOf<CardCosmetic?>(null) }
-    var frameChoice by remember { mutableStateOf<CardCosmetic?>(null) }
-    val currentCover = equippedCover?.let { CardCosmetic("", variant = it) } ?: packCover ?: standardCover
-    val currentFrame = equippedFrame?.let { CardCosmetic("", variant = it) } ?: packFrame ?: standardFrame
-    val cover = if (preview) coverChoice ?: currentCover else currentCover
-    val frame = if (preview) frameChoice ?: currentFrame else currentFrame
+    val cover = shopCosmetic(worn, PLAYER_CARD_BACKGROUND_SLOT)
+        ?: equippedCover?.let { CardCosmetic(variant = it) }
+        ?: packCover ?: CardCosmetic()
+    val frame = shopCosmetic(worn, "room.player.frame")
+        ?: equippedFrame?.let { CardCosmetic(variant = it) }
+        ?: packFrame ?: CardCosmetic()
 
     BoxWithConstraints(Modifier.fillMaxWidth().background(Ink)) {
         val compact = maxWidth < 420.dp
         val inset = if (compact) 16.dp else 24.dp
-        Image(
-            painterResource(cover.art ?: Res.drawable.player_card_outpost), null,
-            Modifier.matchParentSize(), contentScale = ContentScale.Crop, alignment = Alignment.CenterEnd,
-        )
         RoomThemeImage(cover.packImage, Modifier.matchParentSize(), scale = ContentScale.FillBounds)
-        cover.variant?.let { RoomThemeImage(it.image, Modifier.matchParentSize()) }
+        cover.variant?.let { RoomThemeImage(it.image, Modifier.matchParentSize(), theme = cover.source ?: theme) }
         Box(Modifier.matchParentSize().background(Brush.horizontalGradient(
             0f to Ink.copy(alpha = .72f), .58f to Ink.copy(alpha = .52f), 1f to Ink.copy(alpha = .04f),
         )))
@@ -109,30 +96,9 @@ internal fun PlayerCardShowcase(
             Row(Modifier.fillMaxWidth().padding(start = inset, end = 6.dp, top = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Spacer(Modifier.size(3.dp, 13.dp).background(Brass))
-                val title = when {
-                    preview -> "playerCard.previewTitle"
-                    ownCard -> "playerCard.myCard"
-                    else -> "playerCard.title"
-                }
+                val title = if (ownCard) "playerCard.myCard" else "playerCard.title"
                 Text(readI18n(title), Modifier.weight(1f).padding(start = 8.dp),
                     color = Color.White, style = MaterialTheme.typography.labelLarge, letterSpacing = 1.sp)
-                if (canPreview) {
-                    OutlinedButton(
-                        onClick = {
-                            preview = !preview
-                            coverChoice = null
-                            frameChoice = null
-                        },
-                        border = BorderStroke(1.dp, Brass.copy(alpha = .65f)),
-                        colors = ButtonDefaults.outlinedButtonColors(containerColor = Ink.copy(alpha = .90f), contentColor = Brass),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 3.dp),
-                    ) {
-                        Icon(Icons.Default.Edit, null, Modifier.size(14.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text(readI18n(if (preview) "playerCard.endPreview" else "playerCard.preview"),
-                            style = MaterialTheme.typography.labelMedium)
-                    }
-                }
                 IconButton(onClick = dismiss) {
                     Box(Modifier.size(30.dp).background(Ink.copy(alpha = .78f), CircleShape),
                         contentAlignment = Alignment.Center) {
@@ -175,23 +141,6 @@ internal fun PlayerCardShowcase(
         val ping = player.ping.removeSuffix(" (HOST)").trim()
         CardStat(readI18n("multiplayer.room.colPing"), if (ping.toIntOrNull() != null) "$ping ms" else ping)
     }
-    if (canPreview && preview) {
-        Column(Modifier.fillMaxWidth().background(Color(0xFF1A2D33)).padding(horizontal = 16.dp, vertical = 8.dp)) {
-            val slots = remember(theme) {
-                theme?.takeIf { it.personalizedCatalog != null }?.spec?.personalization?.sanitized()?.slots.orEmpty()
-            }
-            fun options(slot: String, standard: CardCosmetic, pack: CardCosmetic?, sample: CardCosmetic): List<CardCosmetic> {
-                val packChoices = slots[slot]?.variants.orEmpty().map { (id, variant) ->
-                    CardCosmetic(variant.displayName.ifBlank { id }, variant = variant)
-                }
-                return listOfNotNull(standard, pack) + packChoices.ifEmpty { listOf(sample) }
-            }
-            CosmeticChoices(readI18n("playerCard.cover"), options("room.player.background", standardCover, packCover,
-                CardCosmetic(readI18n("playerCard.aurora"), Res.drawable.player_card_aurora)), cover) { coverChoice = it }
-            CosmeticChoices(readI18n("playerCard.frame"), options("room.player.frame", standardFrame, packFrame,
-                CardCosmetic(readI18n("playerCard.prism"), Res.drawable.player_frame_prism)), frame) { frameChoice = it }
-        }
-    }
 }
 
 @Composable
@@ -229,37 +178,51 @@ private fun CardPortrait(name: String, avatar: AccountAvatar?, frame: CardCosmet
         if (frame.packImage.isEmpty() && (variant == null || variant.borderWidth > 0)) {
             Spacer(Modifier.fillMaxSize(.95f).border(1.dp, tint.copy(alpha = .6f), CircleShape))
         }
-        frame.art?.let { Image(painterResource(it), null, Modifier.matchParentSize()) }
         RoomThemeImage(frame.packImage, Modifier.matchParentSize(), scale = ContentScale.Fit)
-        if (variant != null) RoomThemeImage(variant.avatarFrameImage, Modifier.matchParentSize(), scale = ContentScale.Fit)
+        if (variant != null) RoomThemeImage(variant.avatarFrameImage, Modifier.matchParentSize(), scale = ContentScale.Fit,
+            theme = frame.source ?: ArtThemeController.activeTheme)
     }
 }
 
+private fun shopCosmetic(worn: Map<String, String>, slot: String): CardCosmetic? =
+    OfficialShopArt.variant(worn, slot)?.let { CardCosmetic(variant = it, source = OfficialShopArt.theme) }
+
 @Composable
-private fun CosmeticChoices(title: String, choices: List<CardCosmetic>, current: CardCosmetic, choose: (CardCosmetic) -> Unit) {
-    Text(title, Modifier.padding(top = 6.dp), style = MaterialTheme.typography.labelMedium,
-        color = Silver)
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(choices) { item ->
-            FilterChip(
-                selected = item.art == current.art && item.variant == current.variant && item.packImage == current.packImage,
-                colors = FilterChipDefaults.filterChipColors(
-                    containerColor = Ink, labelColor = Color.White, selectedContainerColor = Brass, selectedLabelColor = Ink,
-                ),
-                onClick = { choose(item) },
-                label = { Text(item.label, maxLines = 1) },
-                leadingIcon = {
-                    val thumb = Modifier.size(30.dp, 22.dp).clip(RoundedCornerShape(3.dp))
-                    val asset = item.packImage.ifEmpty { item.variant?.let { it.avatarFrameImage.ifEmpty { it.image } }.orEmpty() }
-                    when {
-                        item.art != null -> Image(painterResource(item.art), null, thumb,
-                            contentScale = if (item.art == Res.drawable.player_frame_prism) ContentScale.Fit else ContentScale.Crop)
-                        asset.isNotEmpty() -> RoomThemeImage(asset, thumb, scale = ContentScale.Fit)
-                        else -> Spacer(Modifier.size(18.dp).border(2.dp,
-                            roomThemeColor(item.variant?.borderColor.orEmpty(), Brass), CircleShape))
-                    }
-                },
-            )
+internal fun Modifier.shopRowDecoration(
+    cover: PersonalizedVariantSpec?, frame: PersonalizedVariantSpec?, shape: androidx.compose.ui.graphics.Shape,
+    background: String = "", color: Color = Ink, opacity: Int = 100,
+    scale: ContentScale = ContentScale.Crop, borderImage: String = "",
+    borderWidth: Int = 1, borderColor: Color = Brass,
+    frameTheme: ArtThemeController.LoadedTheme? = OfficialShopArt.theme,
+): Modifier {
+    val framed = if (frame == null) roomThemeBorder(borderWidth, borderColor, shape)
+        else roomSlotBorder(frame.slotBorder, frame.borderWidth, roomThemeColor(frame.borderColor, borderColor),
+            shape, frameTheme)
+    return framed.roomThemePaint(cover?.image ?: background, color, shape, opacity, scale,
+        if (frame == null) borderImage else "",
+        if (cover == null) ArtThemeController.activeTheme else OfficialShopArt.theme)
+}
+
+@Composable
+internal fun OfficialShopPreview(equipped: Map<String,String>, playerName: String, modifier: Modifier = Modifier) {
+    val cover = shopCosmetic(equipped, PLAYER_CARD_BACKGROUND_SLOT)
+    val frame = shopCosmetic(equipped, "room.player.frame") ?: CardCosmetic()
+    val shape = RoundedCornerShape(8.dp)
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(Modifier.fillMaxWidth().height(106.dp).clip(shape).background(Ink)) {
+            cover?.variant?.let { RoomThemeImage(it.image, Modifier.matchParentSize(), theme = cover.source) }
+            Row(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(Ink.copy(alpha=.74f), Color.Transparent)))
+                .padding(horizontal=10.dp), verticalAlignment=Alignment.CenterVertically) {
+                CardPortrait(playerName, null, frame, compact = true)
+                Text(playerName, Modifier.padding(start=8.dp), color=Color.White, fontWeight=FontWeight.Bold)
+            }
+        }
+        Row(Modifier.fillMaxWidth().height(44.dp).shopRowDecoration(
+            OfficialShopArt.variant(equipped, PLAYER_SLOT_BACKGROUND_SLOT),
+            OfficialShopArt.variant(equipped, PLAYER_SLOT_FRAME_SLOT), shape).padding(horizontal=14.dp),
+            verticalAlignment=Alignment.CenterVertically) {
+            Text(playerName, Modifier.weight(1f), color=Color.White)
+            Text("1", color=Color.White)
         }
     }
 }

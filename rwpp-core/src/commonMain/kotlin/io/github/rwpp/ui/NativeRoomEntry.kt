@@ -219,7 +219,7 @@ internal suspend fun LoadingContext.joinNativeRoom(
                         val accepted = commitNativeRoomEntry(
                             isCurrent = isCurrent,
                             prepare = {
-                                RoomIdentityController.onJoiningRoom(address, capturedRoomDescription)
+                                RoomIdentityController.onJoiningRoom(address, capturedRoomDescription, quickHost = hostSession)
                                 onlineGameThemeToken?.let { io.github.rwpp.theme.OnlineGameThemeController.onRoomOpened(it) }
                                 expansionToken?.let { io.github.rwpp.content.ExpansionContentController.onRoomOpened(it) }
                                 GameSessionController.multiplayerReturnPage = request.returnPage

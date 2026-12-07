@@ -13,6 +13,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.rwpp.account.AccountSession
 import io.github.rwpp.account.AccountSessionSnapshot
+import io.github.rwpp.account.RoomIdentityController
+import io.github.rwpp.account.OfficialShopSession
+import io.github.rwpp.game.GameRoom
 import io.github.rwpp.appKoin
 import io.github.rwpp.app.LauncherVisibility
 import io.github.rwpp.app.whileVisible
@@ -55,7 +58,7 @@ object PersonalizedAppearanceController {
         val player: Player, val slot: Int, val name: String, val connectionId: String,
         val until: Long, val variants: Map<String, PersonalizedVariantSpec>,
     )
-    private data class PlayerCut(val player: Player, val slot: Int, val name: String)
+    private data class PlayerCut(val player: Player, val slot: Int, val name: String, val connection: String)
     private data class Presentation(
         val transport: Transport, val theme: ArtThemeController.LoadedTheme, val epoch: Long,
         val bindings: List<Binding>,
@@ -71,6 +74,27 @@ object PersonalizedAppearanceController {
     private val epoch = AtomicLong()
     private val random = SecureRandom()
     private val invalidationScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private data class ShopMember(val player: Player, val connection: String, val slot: Int, val name: String,
+                                  val until: Long, val worn: Map<String,String>)
+    private data class ShopRoster(val socket: Transport, val epoch: Long, val members: List<ShopMember>)
+    private var shopRoster by mutableStateOf<ShopRoster?>(null)
+    private var verifiedRoom by mutableStateOf<Transport?>(null)
+
+    internal fun shopOutfit(player: Player, room: GameRoom): Map<String,String> {
+        if (player === room.localPlayer) return OfficialShopSession.wardrobe?.equipped.orEmpty()
+        if (!LauncherVisibility.visible.value || player.isAI || player === ConnectingPlayer) return emptyMap()
+        val timestamp = maxOf(now, System.currentTimeMillis() / 1000)
+        val socket = transport.get()
+        if (socket != null && verifiedRoom === socket && !socket.socket.isClosed) {
+            val roster = shopRoster?.takeIf { it.socket === socket && it.epoch == epoch.get() }
+            return roster?.members?.singleOrNull { it.player === player && it.slot == player.spawnPoint &&
+                it.name == player.name && it.connection == player.connectHexId && it.until > timestamp }?.worn.orEmpty()
+        }
+        val peers = RoomSnapshotStore.snapshot.value.players
+        if (peers.singleOrNull { it.name.trim() == player.name.trim() } !== player) return emptyMap()
+        return RoomIdentityController.outfitFor(player, room, timestamp).orEmpty()
+    }
+
     private var presentation by mutableStateOf<Presentation?>(null)
     private var now by mutableLongStateOf(0L)
 
@@ -227,6 +251,7 @@ object PersonalizedAppearanceController {
                             val found = withContext(Dispatchers.IO) { client.lookupServerInfo(captured.endpoint, testIdentity) }
                             if (!currentAttempt()) continue
                             if (server != found) {
+                                shopRoster = null
                                 context = null
                                 observer = null
                                 rosterRevision = -1
@@ -236,6 +261,7 @@ object PersonalizedAppearanceController {
                             }
                             server = found
                             registeredTransport.set(if (found == null) null else captured)
+                            verifiedRoom = registeredTransport.get()
                         }
                         val expectedServer = server
                         if (expectedServer == null || !OnlineGameThemeController.permitsServer(expectedServer)) {
@@ -295,12 +321,25 @@ object PersonalizedAppearanceController {
                             rosterAt = now + 5
                             // 回包只能绑定请求发起时已存在且始终未被替换的对象，防同名同槽重进继承旧结果。
                             val playerCut = RoomSnapshotStore.snapshot.value.players.map {
-                                PlayerCut(it, it.spawnPoint, it.name)
+                                PlayerCut(it, it.spawnPoint, it.name, it.connectHexId)
                             }
                             val roster = withContext(Dispatchers.IO) { client.members(identity.roomInstanceId, readToken) }
                             if (!currentAttempt()) continue
                             require(validRoster(roster, identity, rosterRevision, now))
                             rosterRevision = roster.revision
+                            val currentPlayers = RoomSnapshotStore.snapshot.value.players
+                            val official = roster.members.mapNotNull { member ->
+                                val sample = playerCut.singleOrNull { it.slot == member.slot && it.name == member.name }
+                                    ?: return@mapNotNull null
+                                val p = sample.player
+                                if (p.isAI || p === ConnectingPlayer || p.name != sample.name || p.spawnPoint != sample.slot ||
+                                    p.connectHexId != sample.connection || currentPlayers.singleOrNull {
+                                        it.spawnPoint == member.slot
+                                    } !== p) return@mapNotNull null
+                                ShopMember(p, sample.connection, sample.slot, sample.name,
+                                    minOf(roster.expiresAt, member.expiresAt), member.equipped)
+                            }
+                            shopRoster = ShopRoster(captured, attemptEpoch, official)
                             val catalog = theme?.personalizedCatalog
                             if (theme == null || catalog == null || !OnlineGameThemeController.permitsAppearance(expectedServer, theme)) {
                                 presentation = null
@@ -344,6 +383,7 @@ object PersonalizedAppearanceController {
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
+                        shopRoster = null
                         // 不记录凭据、挑战或响应正文；无法核验即使用当前主题默认内容。
                         presentation = null
                         context = null
@@ -360,6 +400,8 @@ object PersonalizedAppearanceController {
                 }
             }
         } finally {
+            shopRoster = null
+            verifiedRoom = null
             clockJob.cancel()
             presentation = null
         }

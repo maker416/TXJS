@@ -14,6 +14,10 @@ import io.github.rwpp.config.AccountPreferences
 import io.github.rwpp.config.ConfigIO
 import io.github.rwpp.config.DEFAULT_MOD_SYNC_API_URLS
 import io.github.rwpp.config.MultiplayerPreferences
+import io.github.rwpp.config.resolveOpenPlatformUrl
+import io.github.rwpp.net.appearance.AppearanceClient
+import io.github.rwpp.net.appearance.ShopRoomOutfit
+import kotlinx.coroutines.withContext
 import io.github.rwpp.config.resolveAccountAppKey
 import io.github.rwpp.event.EventPriority
 import io.github.rwpp.event.GlobalEventChannel
@@ -31,6 +35,7 @@ import io.github.rwpp.net.roomid.RoomIdUnauthorizedException
 import io.github.rwpp.net.roomid.RoomIdentityClient
 import io.github.rwpp.net.roomid.identityKeysForAddress
 import io.github.rwpp.net.roomid.identityKeysForRoomDescription
+import io.github.rwpp.net.roomid.nativeRoomIdentityKey
 import io.github.rwpp.net.roomid.prioritizeIdentityKeys
 import io.github.rwpp.net.sync.SID_PREFIX
 import io.github.rwpp.net.sync.forAddress
@@ -97,6 +102,7 @@ object RoomIdentityController {
     /** 当前公示的候选 key（已按 sid > code > addr 优先级截断至 8 个）。 */
     @Volatile
     private var roomKeys: List<String> = emptyList()
+    private var relayRoom = false
 
     /** 公示用的玩家名（进房时快照，`lastNetworkPlayerName`）。 */
     @Volatile
@@ -136,6 +142,21 @@ object RoomIdentityController {
         val username: String,
         val refreshedAt: Long,
     )
+
+    private data class PublicOutfit(
+        val platform: String, val room: GameRoom, val player: Player, val connection: String,
+        val slot: Int, val ref: String, val outfit: ShopRoomOutfit,
+    )
+    private val outfits = mutableStateMapOf<String, PublicOutfit>()
+    internal var readOutfits: (String, Map<String, String>) -> Map<String, ShopRoomOutfit> = { platform, refs ->
+        AppearanceClient(platform, appKoin.get<Net>().client).publicOutfits(refs)
+    }
+
+    internal fun outfitFor(player: Player, room: GameRoom, now: Long): Map<String, String>? =
+        outfits[player.name.trim()]?.takeIf {
+            it.platform == resolveOpenPlatformUrl() && it.room === room && it.player === player && it.connection == player.connectHexId &&
+                it.slot == player.spawnPoint && it.outfit.expiresAt > now
+        }?.outfit?.equipped
 
     private val playerAccountBindings = mutableMapOf<String, PlayerAccountBinding>()
     private val playerAvatarVersions = mutableStateMapOf<String, Int>()
@@ -188,6 +209,7 @@ object RoomIdentityController {
     }
 
     private fun clearPlayerAccounts() = synchronized(playerAccountsLock) {
+        outfits.clear()
         playerAccounts.clear()
         playerAccountBindings.clear()
         playerAvatarVersions.clear()
@@ -214,7 +236,7 @@ object RoomIdentityController {
      * [desc] 非空时补充列表房间的 `sid:`/`code:` key。房主的 quickHost 指令串产不出 key，
      * 其 key 靠进房后 [addRoomCodeKey] 从 roomDetails 短码补充。
      */
-    fun onJoiningRoom(address: String, desc: RoomDescription?) {
+    fun onJoiningRoom(address: String, desc: RoomDescription?, quickHost: Boolean = false) {
         cardEpoch.incrementAndGet()
         playerName = resolveDisplayName()
         val keys = buildList {
@@ -222,6 +244,7 @@ object RoomIdentityController {
             addAll(identityKeysForAddress(address))
         }
         roomKeys = prioritizeIdentityKeys(keys)
+        relayRoom = quickHost || keys.any { it.startsWith("code:") }
         // 新房清空上一房间的可用性标记，避免旧房同名玩家的缓存误导按钮状态
         cardAvailability.clear()
         clearPlayerAccounts()
@@ -230,7 +253,26 @@ object RoomIdentityController {
 
     /** 补充短码 key（房间短码就绪时调用）并立即重发一次 publish。 */
     fun addRoomCodeKey(code: String) {
-        addKeys(forAddress(code))
+        val codes = forAddress(code)
+        if (codes.isNotEmpty()) {
+            relayRoom = true
+            addKeys(codes)
+        }
+    }
+
+    /** Called after room details on the UI thread, including native hosts without a join-address callback. */
+    fun bindNativeRoom(room: GameRoom) {
+        if (room.isSinglePlayerGame || room.localPlayer === ConnectingPlayer) return
+        val name = room.localPlayer.name.trim()
+        if (name.isNotEmpty()) playerName = name.take(64)
+        if (relayRoom) return
+        val key = nativeRoomIdentityKey(room.networkRoomServerId, room.randomSeed) ?: return
+        // The engine id covers LAN, NAT and different DNS spellings. Query this room exclusively.
+        if (roomKeys == listOf(key)) return
+        cardEpoch.incrementAndGet()
+        cardAvailability.clear()
+        clearPlayerAccounts()
+        updateKeys(listOf(key))
     }
 
     /** 补充 server_id 别名 key（发布到列表成功后调用）并立即重发一次 publish。 */
@@ -241,9 +283,13 @@ object RoomIdentityController {
     }
 
     private fun addKeys(newKeys: List<String>) {
-        val merged = prioritizeIdentityKeys(roomKeys + newKeys)
-        if (merged == roomKeys) return
-        roomKeys = merged
+        val previous = if (relayRoom) roomKeys.filterNot { it.startsWith("game:") } else roomKeys
+        updateKeys(prioritizeIdentityKeys(previous + newKeys))
+    }
+
+    private fun updateKeys(value: List<String>) {
+        if (roomKeys == value) return
+        roomKeys = value
         // 让新 key 尽快生效；未在发布中（未登录/单人房）则跳过，由 startPublishing 后的首个周期兜底
         val publishing = publishJob
         if (publishing?.isActive == true) {
@@ -278,6 +324,7 @@ object RoomIdentityController {
         stoppedPublish?.cancel()
         publishJob = null
         playerName = ""
+        relayRoom = false
         cardAvailability.clear()
         clearPlayerAccounts()
         val keys = roomKeys
@@ -365,7 +412,7 @@ object RoomIdentityController {
             }
         }
         // 未登录 / 功能降级时不做判定：按钮保持可点，由名片弹窗解释全局状态（去登录 / 服务端未升级）
-        if (session == null || featureUnavailable) {
+        if (!AccountSession.networkEnabled || featureUnavailable) {
             clearPlayerAccounts()
             cardAvailability.clear()
             return@withLock
@@ -378,10 +425,18 @@ object RoomIdentityController {
             return@withLock
         }
         val client = newClient()
-        val appKey = resolveAppKey()
-        val token = session.token
+        val appKey = if (session != null) resolveAppKey() else ""
+        val token = session?.token.orEmpty()
+        val platform = resolveOpenPlatformUrl()
+        val requested = mutableMapOf<String, PublicOutfit>()
+        val memberSlots = players.mapValues { it.value.spawnPoint }
+        val memberConnections = players.mapValues { it.value.connectHexId }
+        outfits.keys.toList().filter { name -> outfits[name]?.let {
+            it.platform != platform || it.room !== room || it.player !== players[name] || it.slot != memberSlots[name] ||
+                it.connection != memberConnections[name]
+        } != false }.forEach(outfits::remove)
         fun sessionCurrent(): Boolean = epoch == cardEpoch.get() && AccountSession.networkEnabled &&
-            AccountSession.isCurrentSession(session) && !featureUnavailable
+            AccountSession.sessionSnapshotOrNull() == session && !featureUnavailable
         fun stillCurrent(name: String, player: Player, connectionId: String): Boolean {
             if (!sessionCurrent()) return false
             // 请求发起后成员可能离开、同名重进或改名；此检查在预取任务执行，不在组合中扫引擎。
@@ -391,12 +446,12 @@ object RoomIdentityController {
         for (name in names) {
             if (!sessionCurrent()) return@withLock
             val player = players[name]
-            val connectionId = player?.connectHexId
+            val connectionId = memberConnections[name]
             val entries = try {
                 client.lookup(keys, name, appKey, token)
             } catch (e: RoomIdFeatureUnavailableException) {
-                if (epoch == cardEpoch.get() && AccountSession.isCurrentSession(session)) {
-                    featureUnavailable = true
+                if (sessionCurrent()) {
+                    if (session != null) featureUnavailable = true
                     clearPlayerAccounts()
                     cardAvailability.clear()
                 }
@@ -409,6 +464,7 @@ object RoomIdentityController {
                 if (!sessionCurrent()) return@withLock
                 if (epoch == cardEpoch.get()) {
                     removePlayerAccount(name)
+                    outfits.remove(name)
                     cardAvailability.remove(name)
                 }
                 continue
@@ -419,6 +475,7 @@ object RoomIdentityController {
             if (currentMembers.none(::isCardPlayer)) {
                 if (epoch == cardEpoch.get()) {
                     removePlayerAccount(name)
+                    outfits.remove(name)
                     cardAvailability.remove(name)
                 }
                 continue
@@ -428,9 +485,18 @@ object RoomIdentityController {
                 currentMembers.single() !== player || player.connectHexId != connectionId
             ) {
                 removePlayerAccount(name)
+                outfits.remove(name)
                 continue
             }
             val entry = entries.singleOrNull()
+            val ref = entry?.displayRef.orEmpty()
+            if (ref.isNotEmpty() && ref.length <= 64 && memberSlots[name] == player.spawnPoint) {
+                val previous = outfits[name]?.takeIf { it.ref == ref }
+                if (previous == null) outfits.remove(name)
+                requested[name] = PublicOutfit(platform, room, player, connectionId, player.spawnPoint, ref,
+                    previous?.outfit ?: ShopRoomOutfit(expiresAt = 0))
+            } else outfits.remove(name)
+            if (session == null) continue
             if (entry == null || entry.userId <= 0 || entry.username.isBlank()) {
                 removePlayerAccount(name)
                 continue
@@ -466,6 +532,25 @@ object RoomIdentityController {
                     playerAccounts[name] = user
                     playerAvatarVersions[name] = avatarVersion.incrementAndGet()
                 }
+            }
+        }
+        val timestamp = System.currentTimeMillis() / 1000
+        val pending = requested.filterValues { it.outfit.expiresAt <= timestamp + 8 }
+        for (chunk in pending.entries.chunked(64)) {
+            val refs = chunk.associate { (name, binding) -> binding.ref to name }
+            val results = try {
+                withContext(Dispatchers.IO) { readOutfits(platform, refs) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) { emptyMap() }
+            if (!sessionCurrent()) return@withLock
+            if (platform != resolveOpenPlatformUrl()) return@withLock
+            for ((name, binding) in chunk) {
+                val result = results[binding.ref]
+                if (result != null && result.expiresAt in (timestamp + 1)..(timestamp + 95) &&
+                    stillCurrent(name, binding.player, binding.connection) && binding.slot == binding.player.spawnPoint) {
+                    outfits[name] = binding.copy(outfit = result)
+                } else outfits.remove(name)
             }
         }
     }

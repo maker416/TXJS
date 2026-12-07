@@ -65,6 +65,12 @@ abstract class AbstractGameRoom  : GameRoom {
         }
     override val randomSeed: Int
         get() = GameEngine.B().bX.ay.q
+    override val networkRoomServerId: String?
+        get() {
+            val engine = GameEngine.B()
+            return if (!engine.bX.B || isSinglePlayerGame) null
+                else if (engine.bX.C) engine.bQ.networkServerId else engine.bX.S
+        }
     override val mapType: MapType
         get() = MapType.entries[GameEngine.B().bX.ay.a.ordinal]
     override var selectedMap: GameMap

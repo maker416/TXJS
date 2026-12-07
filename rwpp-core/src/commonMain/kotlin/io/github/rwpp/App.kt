@@ -50,10 +50,15 @@ import io.github.rwpp.app.LauncherVisibility
 import io.github.rwpp.app.whileVisible
 import io.github.rwpp.account.AccountSession
 import io.github.rwpp.account.FriendsSession
+import io.github.rwpp.account.OfficialShopSession
+import io.github.rwpp.account.OfficialShopVisibility
 import io.github.rwpp.coil.AccountAvatarFetcherFactory
 import io.github.rwpp.coil.AccountAvatarKeyer
 import io.github.rwpp.coil.ImageableFetcherFactory
 import io.github.rwpp.coil.ImageableKeyer
+import io.github.rwpp.config.sessionOpenPlatformUrl
+import io.github.rwpp.config.ConfigIO
+import io.github.rwpp.config.resolveOpenPlatformUrl
 import io.github.rwpp.config.CoreData
 import io.github.rwpp.config.Settings
 import io.github.rwpp.core.GameSessionController
@@ -74,6 +79,7 @@ import io.github.rwpp.i18n.I18nType
 import io.github.rwpp.i18n.readI18n
 import io.github.rwpp.io.SizeUtils
 import io.github.rwpp.net.Net
+import io.github.rwpp.net.shop.OfficialShopClient
 import io.github.rwpp.net.resolveAndroidUpdatePlan
 import io.github.rwpp.net.resolveDesktopUpdatePlan
 import io.github.rwpp.net.sync.SyncPeerPhase
@@ -103,6 +109,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
@@ -208,7 +215,34 @@ fun App(
 
     LaunchedEffect(game) { ModPlaytimeController.start(game) }
 
-    LaunchedEffect(game) { io.github.rwpp.theme.PersonalizedAppearanceController.run(game) }
+    val platformAddress by sessionOpenPlatformUrl.collectAsState()
+    LaunchedEffect(net) {
+        if (AccountSession.networkEnabled) sessionOpenPlatformUrl.collectLatest {
+            val platform = resolveOpenPlatformUrl()
+            val shop = OfficialShopClient(platform, net.client)
+            OfficialShopVisibility.observe(platform, shop, appKoin.get<ConfigIO>(), LauncherVisibility.visible)
+        }
+    }
+    val shopVisible = OfficialShopVisibility.visible
+    LaunchedEffect(shopVisible) {
+        if (!shopVisible) withContext(Dispatchers.Main.immediate) { dismissHiddenDecorationShop() }
+    }
+    LaunchedEffect(platformAddress) { io.github.rwpp.theme.OfficialShopArt.refresh() }
+    val accountSession = AccountSession.sessionSnapshotOrNull()
+    LaunchedEffect(platformAddress, accountSession) {
+        if (accountSession != null) {
+            try {
+                OfficialShopSession.refreshWardrobe()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (failure: Exception) {
+                logger.debug("Could not refresh equipped cosmetics", failure)
+            }
+        }
+    }
+    LaunchedEffect(game) {
+        sessionOpenPlatformUrl.collectLatest { io.github.rwpp.theme.PersonalizedAppearanceController.run(game) }
+    }
     LaunchedEffect(Unit) { io.github.rwpp.theme.OnlineGameThemeController.init() }
     LaunchedEffect(Unit) { ExpansionContentController.init() }
 
@@ -535,6 +569,10 @@ fun App(
                     ThemesView {
                         showThemesView = false
                     }
+                }
+
+                TacticalPanelPageHost(LauncherPage.DecorationShop) {
+                    DecorationShopView { closePage(LauncherPage.DecorationShop) }
                 }
 
                 TacticalPanelPageHost(LauncherPage.Replay) {
