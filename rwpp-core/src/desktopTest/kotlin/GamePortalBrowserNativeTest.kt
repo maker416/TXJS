@@ -31,6 +31,7 @@ import org.cef.CefApp
 import org.junit.Assume.assumeFalse
 import org.junit.Assume.assumeTrue
 import java.awt.GraphicsEnvironment
+import java.awt.Rectangle
 import java.io.File
 import java.net.InetSocketAddress
 import java.util.UUID
@@ -140,6 +141,7 @@ class GamePortalBrowserNativeTest {
         val base = "http://127.0.0.1:${server.address.port}"
         val selected = mutableStateOf<EmbeddedBrowserState?>(null)
         val pageVisible = mutableStateOf(true)
+        val browserViewport = mutableStateOf<Rectangle?>(null)
         var frame: JDialog? = null
         val evidence = mutableListOf<JsonObject>()
         val unmatched = mutableListOf<JsonObject>()
@@ -173,12 +175,13 @@ class GamePortalBrowserNativeTest {
             onEdt {
                 val panel = ComposePanel()
                 val owner = JDialog().apply { title = "Game portal isolation verification" }.also { frame = it }
+                val browserHost = DesktopBrowserPageHost(owner, browserViewport)
                 panel.setContent {
                     MaterialTheme {
                         Surface {
                             CompositionLocalProvider(LocalDialogInteractive provides true,
                                 LocalGamePortalDesktopExternalNavigation provides externalNavigation,
-                                LocalDesktopBrowserPageOwner provides owner,
+                                LocalDesktopBrowserPageHost provides browserHost,
                                 LocalGamePortalPageVisible provides pageVisible.value) {
                                 selected.value?.let { state -> key(state) {
                                     if (state.gamePortalBridge == null) EmbeddedBrowser(state, Modifier.fillMaxSize())
@@ -189,6 +192,7 @@ class GamePortalBrowserNativeTest {
                     }
                 }
                 owner.apply { contentPane = panel; setSize(640, 480); isVisible = true }
+                browserViewport.value = owner.bounds
                 selected.value = EmbeddedBrowserState("$base/normal?stage=normal-first")
             }
             assertEquals("undefined", probe("normal-first")["bridge"]?.jsonPrimitive?.content)
@@ -239,12 +243,27 @@ class GamePortalBrowserNativeTest {
                     }
                     onEdt { pageVisible.value = false }
                     runBlocking { withTimeout(5_000) { while (onEdt { browserWindow.isShowing }) delay(25) } }
-                    onEdt { frame?.isVisible = false }
+                    val (oldBounds, newViewport) = onEdt {
+                        val owner = requireNotNull(frame)
+                        owner.isVisible = false
+                        browserViewport.value = null
+                        owner.bounds.let { it to Rectangle(it).apply { setSize(820, 600) } }
+                    }
                     roomPhase.set("in-room")
                     val hidden = probe("in-room")
                     assertEquals("portal_in_background", hidden["bridge"]?.jsonPrimitive?.content)
-                    onEdt { frame?.isVisible = true; pageVisible.value = true }
-                    runBlocking { withTimeout(5_000) { while (!onEdt { browserWindow.isShowing }) delay(25) } }
+                    // 主窗口客户区已变大，菜单窗口仍保留旧尺寸，网页恢复不能依赖菜单 resize。
+                    onEdt {
+                        frame?.isVisible = true
+                        browserViewport.value = newViewport
+                        pageVisible.value = true
+                    }
+                    runBlocking {
+                        withTimeout(5_000) {
+                            while (!onEdt { browserWindow.isShowing && browserWindow.bounds == newViewport }) delay(25)
+                        }
+                    }
+                    assertEquals(oldBounds, onEdt { requireNotNull(frame).bounds })
                     roomPhase.set("returned")
                     val shown = probe("returned")
                     assertEquals("ready", shown["bridge"]?.jsonPrimitive?.content)

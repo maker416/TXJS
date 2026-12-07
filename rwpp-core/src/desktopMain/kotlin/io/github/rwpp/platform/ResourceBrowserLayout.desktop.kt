@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -27,13 +28,16 @@ import androidx.compose.ui.graphics.toArgb
 import io.github.rwpp.config.ResourceBrowserOrientation
 import java.awt.Color
 import java.awt.Dialog
+import java.awt.Rectangle
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
 import javax.swing.JDialog
 
-val LocalDesktopBrowserPageOwner = staticCompositionLocalOf<JDialog?> { null }
+class DesktopBrowserPageHost(val owner: JDialog, val viewport: State<Rectangle?>)
+
+val LocalDesktopBrowserPageHost = staticCompositionLocalOf<DesktopBrowserPageHost?> { null }
 
 @Composable
 actual fun ResourceBrowserLayout(
@@ -59,27 +63,14 @@ actual fun ResourceBrowserLayout(
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal actual fun BrowserPageWindow(visible: Boolean, content: @Composable () -> Unit) {
-    val owner = LocalDesktopBrowserPageOwner.current
-    if (owner == null) {
+    val host = LocalDesktopBrowserPageHost.current
+    if (host == null) {
         content()
         return
     }
 
-    val viewport = remember(owner) { mutableStateOf(owner.bounds.takeIf { owner.isShowing }) }
-    DisposableEffect(owner) {
-        val listener = object : ComponentAdapter() {
-            private fun sync() { viewport.value = owner.bounds.takeIf { owner.isShowing } }
-
-            override fun componentShown(event: ComponentEvent) = sync()
-            override fun componentHidden(event: ComponentEvent) = sync()
-            override fun componentMoved(event: ComponentEvent) = sync()
-            override fun componentResized(event: ComponentEvent) = sync()
-        }
-        owner.addComponentListener(listener)
-        onDispose { owner.removeComponentListener(listener) }
-    }
-
-    val bounds = viewport.value
+    val owner = host.owner
+    val bounds = host.viewport.value
     val surface = MaterialTheme.colorScheme.surface
     // 网页和它的 Popup/Dialog 共用独立宿主，原生网页取得焦点后关闭球和模态框仍在上方。
     SwingDialog(
@@ -102,12 +93,11 @@ internal actual fun BrowserPageWindow(visible: Boolean, content: @Composable () 
             val background = Color(surface.toArgb())
             if (dialog.background != background) dialog.background = background
             if (bounds != null && !bounds.isEmpty) {
+                val resized = dialog.size != bounds.size
                 if (dialog.bounds != bounds) dialog.bounds = bounds
                 // 首次显示前建立 peer，让 SwingDialog 在窗口揭开前提交主题背景。
-                if (!dialog.isDisplayable) {
-                    dialog.addNotify()
-                    dialog.validate()
-                }
+                if (!dialog.isDisplayable) dialog.addNotify()
+                if (resized || !dialog.isValid) dialog.validate()
             }
         },
     ) {

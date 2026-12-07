@@ -165,6 +165,7 @@ private class BrowserStartupFixture(private val swingFallback: Boolean = false) 
         var frame: JFrame? = null
         var transparentMenu: JDialog? = null
         var launcherOverlay: DesktopLauncherOverlay? = null
+        val browserViewport = mutableStateOf<Rectangle?>(null)
 
         fun screenshot(): BufferedImage {
             val viewport = onEdt {
@@ -278,10 +279,12 @@ private class BrowserStartupFixture(private val swingFallback: Boolean = false) 
                         transparentMenu = ComposeDialog(owner, Dialog.ModalityType.MODELESS, owner.graphicsConfiguration).apply {
                             isUndecorated = true
                             isTransparent = true
+                            val browserHost = DesktopBrowserPageHost(this, browserViewport)
                             setContent {
-                                CompositionLocalProvider(LocalDesktopBrowserPageOwner provides this@apply) { content() }
+                                CompositionLocalProvider(LocalDesktopBrowserPageHost provides browserHost, content = content)
                             }
                             bounds = owner.bounds
+                            browserViewport.value = owner.bounds
                             isVisible = true
                         }
                         panel = checkNotNull(transparentMenu).contentPane
@@ -340,15 +343,22 @@ private class BrowserStartupFixture(private val swingFallback: Boolean = false) 
                     assertTrue(onEdt { initial.controller != null })
                     onEdt {
                         val resized = Rectangle(menu.bounds).apply {
-                            translate(24, 18)
-                            grow(30, 20)
+                            width += 180
+                            height += 110
                         }
                         frame?.bounds = resized
-                        if (launcherOverlay == null) menu.bounds = resized
+                        if (launcherOverlay == null) {
+                            menu.bounds = resized
+                            browserViewport.value = resized
+                        }
                         pageVisible.value = true
                     }
                     awaitColor("resized-browser-host", 0x3158be) {
                         onEdt { menu.ownedWindows.any { it.isShowing && it.bounds == menu.bounds } }
+                    }
+                    awaitCondition("native page paints the enlarged viewport edge") {
+                        val image = screenshot()
+                        (image.getRGB(image.width - 12, image.height - 12) and 0xffffff) == 0x3158be
                     }
                 }
 

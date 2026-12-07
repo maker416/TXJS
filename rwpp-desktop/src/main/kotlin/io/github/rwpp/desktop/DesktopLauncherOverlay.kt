@@ -9,11 +9,13 @@ package io.github.rwpp.desktop
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.awt.ComposeDialog
 import androidx.compose.ui.awt.ComposePanel
 import androidx.compose.ui.awt.RenderSettings
-import io.github.rwpp.platform.LocalDesktopBrowserPageOwner
+import io.github.rwpp.platform.DesktopBrowserPageHost
+import io.github.rwpp.platform.LocalDesktopBrowserPageHost
 import org.jetbrains.skiko.ExperimentalSkikoApi
 import org.jetbrains.skiko.GraphicsApi
 import org.jetbrains.skiko.SkiaLayer
@@ -60,6 +62,7 @@ class DesktopLauncherOverlay(
 ) {
     private val log = LoggerFactory.getLogger(DesktopLauncherOverlay::class.java)
     private val isWindows = System.getProperty("os.name").startsWith("Windows", ignoreCase = true)
+    private val browserViewport = mutableStateOf<Rectangle?>(null)
     private var overlay = createSwingOverlay()
     private var nativeLayer: SkiaLayer? = null
     private var nativeAttempted = false
@@ -76,9 +79,9 @@ class DesktopLauncherOverlay(
         contentPane.layout = BorderLayout()
         contentPane.add(menuPanel, BorderLayout.CENTER)
         swingContent?.let { content ->
-            val browserOwner = takeIf { isWindows && !opaque }
+            val browserHost = if (isWindows && !opaque) DesktopBrowserPageHost(this, browserViewport) else null
             menuPanel.setContent {
-                CompositionLocalProvider(LocalDesktopBrowserPageOwner provides browserOwner, content = content)
+                CompositionLocalProvider(LocalDesktopBrowserPageHost provides browserHost, content = content)
             }
         }
     }
@@ -196,6 +199,7 @@ class DesktopLauncherOverlay(
         if (disposed) return
         if (!menuRequested || !hostVisible()) {
             cancelRecovery()
+            browserViewport.value = null
             publishVisible(false)
             return
         }
@@ -210,6 +214,8 @@ class DesktopLauncherOverlay(
         prepareNativeMenu(bounds)
         val boundsChanged = overlay.bounds != bounds
         if (boundsChanged) overlay.bounds = bounds
+        // 菜单与网页窗口共用主窗口客户区，避免网页错过菜单的异步尺寸事件。
+        if (isWindows && !opaque) browserViewport.value = bounds
         val wasVisible = overlay.isVisible
         publishVisible(true)
         if (boundsChanged || !wasVisible || forcePaint) {
@@ -324,8 +330,9 @@ class DesktopLauncherOverlay(
                 }
             }
             dialog.isTransparent = true
+            val browserHost = DesktopBrowserPageHost(dialog, browserViewport)
             dialog.setContent {
-                CompositionLocalProvider(LocalDesktopBrowserPageOwner provides dialog) { nativeContent.invoke() }
+                CompositionLocalProvider(LocalDesktopBrowserPageHost provides browserHost) { nativeContent.invoke() }
             }
             selectingInitialRenderer = true
             try {
@@ -385,6 +392,7 @@ class DesktopLauncherOverlay(
         if (disposed) return
         disposed = true
         cancelRecovery()
+        browserViewport.value = null
         displayHost.removeComponentListener(componentListener)
         displayHost.removeHierarchyListener(hierarchyListener)
         window.removeComponentListener(componentListener)
