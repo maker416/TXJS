@@ -7,6 +7,9 @@
 
 package io.github.rwpp.desktop
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -47,6 +50,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toPainter
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType.Companion.KeyDown
@@ -108,6 +112,7 @@ import java.awt.Dialog
 import java.awt.Dimension
 import java.awt.GraphicsEnvironment
 import java.awt.KeyboardFocusManager
+import java.awt.Rectangle
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
 import java.awt.event.KeyEvent
@@ -284,6 +289,12 @@ fun swingApplication() = SwingUtilities.invokeLater {
     panel.isOpaque = false
     panel.isFocusable = true
     startupPanel.setContent {
+        val startupAlpha = remember { Animatable(if (startupSettings.enableAnimations) 0f else 1f) }
+        LaunchedEffect(Unit) {
+            if (startupAlpha.value < 1f) {
+                startupAlpha.animateTo(1f, tween(durationMillis = 200, easing = LinearOutSlowInEasing))
+            }
+        }
         DisposableEffect(Unit) {
             onDispose {
                 diagnostics.close()
@@ -337,7 +348,7 @@ fun swingApplication() = SwingUtilities.invokeLater {
             }
         }
 
-        Box(Modifier.fillMaxSize().drawWithContent {
+        Box(Modifier.fillMaxSize().background(Color.Black).drawWithContent {
             drawContent()
             if (requireReloadingLib) diagnostics.onFrameRendered(startupSettings.enableAnimations)
             if (firstFrameQueued.compareAndSet(false, true)) SwingUtilities.invokeLater {
@@ -353,40 +364,42 @@ fun swingApplication() = SwingUtilities.invokeLater {
                 }
             }
         }) {
-            val error = startupError
-            if (error != null) {
-                DesktopStartupView(
-                    if (launcherInitialized) readI18n("mod.startupFailed") else initialMessage,
-                    prepared = launcherInitialized, error = error,
-                    onFrameRendered = { diagnostics.onFrameRendered(false) },
-                ) {
-                    if (launcherInitialized) appKoin.get<AppContext>().exit()
-                    else exitProcess(1)
-                }
-            } else if (requireReloadingLib) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            brush = Brush.verticalGradient(
-                                listOf(
-                                    ColorCompose.Black,
-                                    androidx.compose.ui.graphics.Color(52, 52, 52),
-                                    androidx.compose.ui.graphics.Color(2, 48, 32),
-                                    androidx.compose.ui.graphics.Color(52, 52, 52),
-                                    ColorCompose.Black
-                                )
-                            )
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    RWPPTheme(true) {
-                        InjectConsole()
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = startupAlpha.value }) {
+                val error = startupError
+                if (error != null) {
+                    DesktopStartupView(
+                        if (launcherInitialized) readI18n("mod.startupFailed") else initialMessage,
+                        prepared = launcherInitialized, error = error,
+                        onFrameRendered = { diagnostics.onFrameRendered(false) },
+                    ) {
+                        if (launcherInitialized) appKoin.get<AppContext>().exit()
+                        else exitProcess(1)
                     }
+                } else if (requireReloadingLib) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                brush = Brush.verticalGradient(
+                                    listOf(
+                                        ColorCompose.Black,
+                                        androidx.compose.ui.graphics.Color(52, 52, 52),
+                                        androidx.compose.ui.graphics.Color(2, 48, 32),
+                                        androidx.compose.ui.graphics.Color(52, 52, 52),
+                                        ColorCompose.Black
+                                    )
+                                )
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        RWPPTheme(true) {
+                            InjectConsole()
+                        }
+                    }
+                } else {
+                    DesktopStartupView(message, prepared = launcherInitialized,
+                        onFrameRendered = { diagnostics.onFrameRendered(startupSettings.enableAnimations) })
                 }
-            } else {
-                DesktopStartupView(message, prepared = launcherInitialized,
-                    onFrameRendered = { diagnostics.onFrameRendered(startupSettings.enableAnimations) })
             }
         }
     }
@@ -482,12 +495,19 @@ fun swingApplication() = SwingUtilities.invokeLater {
         window.setDefaultCloseOperation(JFrame.DO_NOTHING_ON_CLOSE)
     }
     window.background = java.awt.Color.BLACK
+    window.rootPane.background = java.awt.Color.BLACK
+    window.contentPane.background = java.awt.Color.BLACK
     // 全屏/窗口模式不再由启动时的 isUndecorated 决定（该属性在窗口可见后无法修改，只能重启进程），
     // 统一以带装饰窗口启动；需要全屏时由 FullscreenController 在窗口可见前应用无边框样式，
     // 运行时切换同样走该控制器，窗口句柄与游戏 OpenGL 上下文均不销毁。
-    window.minimumSize = Dimension(800, 600)
+    val initialWorkArea = DesktopWindowGeometry.workArea(window.graphicsConfiguration)
+    val maximizeSupported = java.awt.Toolkit.getDefaultToolkit().isFrameStateSupported(java.awt.Frame.MAXIMIZED_BOTH)
+    val initialNormalBounds = if (maximizeSupported) DesktopWindowGeometry.defaultNormalBounds(initialWorkArea) else Rectangle(initialWorkArea)
+    window.minimumSize = DesktopWindowGeometry.minimumSize(initialWorkArea)
     window.isResizable = true
-    window.extendedState = JFrame.MAXIMIZED_BOTH
+    // 先给出居中的还原尺寸，再请求最大化：原生窗口直接最大化显示，还原时也不会退回左上角 800x600。
+    window.bounds = initialNormalBounds
+    if (maximizeSupported) window.extendedState = JFrame.MAXIMIZED_BOTH
     val startFullscreen = !requireReloadingLib && appKoin.get<Settings>().isFullscreen
     FullscreenController.init(startFullscreen)
     if (startFullscreen && !FullscreenController.isWindowsPlatform) {
@@ -565,10 +585,12 @@ fun swingApplication() = SwingUtilities.invokeLater {
     )
 
     // 启动页使用普通不透明 Compose 窗口；核心就绪后才启用透明菜单及游戏背景。
-    startupOverlay = DesktopLauncherOverlay(startupPanel, displayHost, window, opaque = true)
+    startupOverlay = DesktopLauncherOverlay(startupPanel, displayHost, window, opaque = true, initiallyVisible = false)
     startupOverlayRef = startupOverlay
+    var geometryGate: InitialWindowGeometryGate? = null
     window.addWindowListener(object : WindowAdapter() {
         override fun windowClosed(e: WindowEvent?) {
+            geometryGate?.cancel()
             diagnostics.close()
             startupOverlay?.dispose()
             startupOverlayRef = null
@@ -579,12 +601,23 @@ fun swingApplication() = SwingUtilities.invokeLater {
     // Windows 下需要全屏启动时，先创建原生句柄再在窗口可见前应用无边框样式，避免闪现标题栏
     if (startFullscreen && FullscreenController.isWindowsPlatform) {
         window.pack()
+        window.bounds = initialNormalBounds
         FullscreenController.enterFullscreenAtStartup(window)
     }
     window.isVisible = true
     StartupTiming.mark("desktop.windowVisible")
-    startupOverlay.showMenu()
-    SwingUtilities.invokeLater { refreshLauncherOverlay() }
+    val waitForMaximize = maximizeSupported &&
+        !(startFullscreen && FullscreenController.isWindowsPlatform && FullscreenController.isFullscreen)
+    geometryGate = InitialWindowGeometryGate(window, displayHost, isSettled = {
+        !waitForMaximize || DesktopWindowGeometry.isMaximizedGeometry(window.size, initialWorkArea)
+    }) { timedOut, elapsedMs ->
+        if (!window.isDisplayable) return@InitialWindowGeometryGate
+        if (timedOut) logger.warn("[UI] Initial window geometry not settled after {} ms (frame={}x{}); showing startup layer", elapsedMs, window.width, window.height)
+        else logger.info("[UI] Initial window geometry settled in {} ms (frame={}x{})", elapsedMs, window.width, window.height)
+        StartupTiming.mark("desktop.startupLayerShown")
+        startupOverlay?.showMenu()
+        SwingUtilities.invokeLater { refreshLauncherOverlay() }
+    }.also { it.start() }
 
     focusRequester = FocusRequester()
     val panel2 = ComposePanel()

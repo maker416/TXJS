@@ -510,6 +510,7 @@ Windows 透明菜单优先由 `DesktopLauncherOverlay` 的原生 `ComposeDialog`
 ## 常见问题
 
 - **桌面端全屏/窗口切换（免重启）**：`Settings.isFullscreen` 的开关在运行时即时生效，不再依赖重启。实现位于 `rwpp-desktop` 的 `FullscreenController.kt`：Windows 下通过 JNA 调 `SetWindowLongPtr(GWL_STYLE)` 去/加 `WS_CAPTION|WS_THICKFRAME` 等装饰样式并铺满当前显示器（无边框窗口化，非独占全屏），窗口句柄与 LWJGL GL 上下文均不销毁，对局中也可切换；非 Windows 平台回退 `GraphicsDevice.setFullScreenWindow`。启动路径统一为带装饰窗口，全屏在 `pack()` 后、`setVisible` 前应用，避免闪现标题栏（此时禁止 `SWP_SHOWWINDOW`，否则会提前显示窗口）。`Main.kt` 另挂了 F11 全局快捷键走同一切换路径并立即持久化配置。
+- **桌面端启动窗口几何与启动层门控**：启动层 `startupOverlay` 必须以 `initiallyVisible = false` 创建，由 `InitialWindowGeometryGate` 在宿主达到最终几何（或 600ms 超时）后再调用 `showMenu()`；禁止在 `window.isVisible = true` 的同一个 EDT 任务里按未最大化的 Java 尺寸定位启动层；主窗口工作区适配、最小尺寸与还原尺寸统一由 `DesktopWindowGeometry` 计算。
 - **KSP 增量编译**：根目录 `gradle.properties` 中显式设置了 `ksp.incremental=false`，因为注入元数据变更通常需要全量重新生成。
 - **JitPack 构建**：通过检测 `JITPACK` 环境变量排除 app 模块，仅发布 library（`rwpp-core-api`、`rwpp-core`）。
 - **模组资源加载与 OOM 恢复**：两端由 `ModLoadSafety` 统一包住启动和重载。单位及表达式解析检查点采样 Java 堆，每轮首次进入低余量区间只记录告警并继续解析，GC 由运行时调度。捕获实际 `OutOfMemoryError`（含引擎包装的异常）时抛出内存类 `ModLoadFailure`。资源加载失败后禁止继续刷新地图或上报 synced。`GameStartSafety` 锁定本进程的开局/重载，退出不保存损坏注册表；预写小型加载日志让下次启动进入原生恢复页，临时减少本轮模组但保留文件与原有启用配置。Android 队列重载必须在原始帧开始前消费，并在执行后再次检查闸门，禁止失败后继续同一帧读取单位表。PC 缓存采用分块认证和文件流，旧 v1 缓存保留并按未命中重取。详见 `docs/mod-load-safety.md`。

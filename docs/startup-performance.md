@@ -23,6 +23,15 @@ Android 入口是 `MainApplication` → `LoadingScreen` → `MainActivity`：
 
 ## 本次优化
 
+### PC 启动窗口几何与淡入（2026-12-01）
+
+旧启动路径未给主窗口设置初始位置与还原尺寸，仅设置了 `minimumSize = 800x600` 和 `extendedState = MAXIMIZED_BOTH`。Windows AWT 原生层虽然以最大化显示主窗口，但 Java 侧的 `bounds` 需等 `WM_SIZE` 回到 EDT 后才更新；同时 `startupOverlay` 以 `initiallyVisible = true` 创建并在 `window.isVisible = true` 的同一个 EDT 任务里立即 `showMenu()`，同步触发 `ComposePanel.addNotify()` 阻塞 EDT 约 0.6s，导致 `WM_SIZE` 迟迟无法处理，期间左上角先出现约 `800x600` 的黑框（以及未重绘区域），随后才扩展至整窗并渲染启动画面；取消最大化还原时也会退回 `(0,0) 800x600`，在小屏或高 DPI 缩放下 600 高还会超出工作区。
+
+现在的改进如下：
+- **工作区适配与还原尺寸**（`DesktopWindowGeometry`）：按扣除任务栏后的工作区计算最小尺寸（不超过工作区宽度/高度，避免小屏/高缩放溢出）；最大化和全屏启动前均先预设工作区 80% 居中还原尺寸，支持最大化的环境再设 `MAXIMIZED_BOTH`，不支持最大化的环境直接铺满工作区。
+- **最大化几何门控**（`InitialWindowGeometryGate`）：`startupOverlay` 改用 `initiallyVisible = false` 创建，避免在 `setVisible` 同轮 EDT 任务里按未更新的 Java 尺寸定位及同步初始化 Compose 阻塞 `WM_SIZE`；等待宿主显示且达到最终几何后再 `showMenu()` 并记录 `desktop.startupLayerShown`，若窗口管理器未按预期更新尺寸则在 `600ms` 后超时兜底放行。
+- **启动层淡入**：启动层外层保持黑色底色以无缝衔接主窗口，内部内容按 `Settings.enableAnimations` 控制执行 `200ms`（`LinearOutSlowInEasing`）淡入动画，关闭动画时直接以 `alpha = 1f` 立即显示。首帧就绪与引擎加载时机保持不变。
+
 ### PC 加载画面（2026-11-12）
 
 旧加载页复用透明菜单的 SwingGraphics 绘制路径，并通过 `painterResource` 在首次组合时同步解码标题、加载主题字体。真实隔离启动的线程采样观察到 EDT 位于 `MenuLoadingView` 标题图的 `Image.makeFromEncoded` / resources `runBlocking` 调用链；单次栈只能证明同步解码，不能证明数秒等待全部耗于该处。
@@ -92,7 +101,7 @@ try {
 - `desktop.engine`、`android.engine`：原版引擎加载。
 - `desktop.engine.containerSetup/sharedGlContext/audio/platform/libRocketSetup/fonts/cjkFonts/libRocketScripts/resources`：PC 容器（包含 GL）、共享上下文、音频、界面、字体和真实引擎的细分阶段，父子阶段不能相加。
 - `*.injectBuild`、`android.dexBuild`、`android.dexLoad`：首次构建与 DEX 工作。
-- `desktop.beforeWindow/windowVisible/menuReady/menuFirstFrame`、`android.engineReady`：从平台入口计时的里程碑。`menuFirstFrame` 是绘制回调后排队的标记，不代表显示器实际呈现时间；加载首绘和帧间隔另见 `[STARTUP-UI]`。
+- `desktop.beforeWindow/windowVisible/startupLayerShown/menuReady/menuFirstFrame`、`android.engineReady`：从平台入口计时的里程碑。`menuFirstFrame` 是绘制回调后排队的标记，不代表显示器实际呈现时间；加载首绘和帧间隔另见 `[STARTUP-UI]`。
 
 `completed=false` 表示该阶段异常退出。父子阶段有包含关系，不能相加；`menuReady/engineReady` 也不代表首帧已实际显示，更不包含操作系统创建进程之前的耗时。
 
@@ -102,7 +111,7 @@ try {
 
 ```powershell
 .\gradlew.bat :rwpp-core-api:test :rwpp-desktop:test --tests io.github.rwpp.desktop.DesktopNetworkModCacheTest --tests io.github.rwpp.desktop.DesktopEngineStartupTest :rwpp-android:testDebugUnitTest
-.\gradlew.bat :rwpp-desktop:test --tests io.github.rwpp.desktop.DesktopStartupDiagnosticsTest --tests io.github.rwpp.desktop.DesktopStartupWindowTest --tests io.github.rwpp.desktop.NativeCanvasCardLayoutTest --tests io.github.rwpp.desktop.MatchStartLoadingWindowTest --tests io.github.rwpp.desktop.DesktopMenuBackgroundWindowTest --tests io.github.rwpp.desktop.ReloadLoadingWindowTest
+.\gradlew.bat :rwpp-desktop:test --tests io.github.rwpp.desktop.DesktopWindowGeometryTest --tests io.github.rwpp.desktop.DesktopStartupDiagnosticsTest --tests io.github.rwpp.desktop.DesktopStartupWindowTest --tests io.github.rwpp.desktop.NativeCanvasCardLayoutTest --tests io.github.rwpp.desktop.MatchStartLoadingWindowTest --tests io.github.rwpp.desktop.DesktopMenuBackgroundWindowTest --tests io.github.rwpp.desktop.ReloadLoadingWindowTest
 .\gradlew.bat :rwpp-core:testDebugUnitTest --tests BundleParseTest
 ```
 
