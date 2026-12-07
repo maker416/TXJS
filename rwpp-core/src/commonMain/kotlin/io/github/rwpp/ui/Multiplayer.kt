@@ -869,19 +869,6 @@ fun MultiplayerView(
                 ) { hostDialogVisible = true }
 
                 RWTextButton(
-                    label = readI18n("multiplayer.joinLastGame"),
-                    leadingIcon = { Icon(painter = painterResource(Res.drawable.replay_30), null, modifier = Modifier.size(30.dp)) },
-                ) {
-                    val lastIp = configIO.getGameConfig<String?>("lastNetworkIP")
-                    if (lastIp != null) {
-                        roomJoinContext.beginConnection()
-                        pendingHostSession = false
-                        serverAddress = lastIp
-                        isConnecting = true
-                    }
-                }
-
-                RWTextButton(
                     label = readI18n("multiplayer.apply24HourListPosition"),
                     leadingIcon = { Icon(painter = painterResource(Res.drawable.public_30), null, modifier = Modifier.size(30.dp)) },
                 ) {
