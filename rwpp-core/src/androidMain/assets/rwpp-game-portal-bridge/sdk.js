@@ -4,6 +4,7 @@ function createRWGame(transport) {
   'use strict';
   let sequence = 0;
   const listeners = new Set();
+  const expansionListeners = new Set();
   const own = value => value && typeof value === 'object' && !Array.isArray(value);
   const identifier = () => typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
     ? crypto.randomUUID() : 'request-' + Date.now().toString(36) + '-' + (++sequence);
@@ -23,9 +24,20 @@ function createRWGame(transport) {
     if ('request_id' in value) out.requestId = value.request_id;
     return out;
   }
+  function expansionValue(value) {
+    if (!own(value)) return value;
+    const out = {};
+    for (const key of ['state', 'stage', 'bytes', 'total', 'error']) if (key in value) out[key] = value[key];
+    return out;
+  }
   transport.subscribe(message => {
-    if (!own(message) || message.v !== 1 || message.event !== 'joinStateChanged') return;
-    for (const listener of [...listeners]) { try { listener(joinValue(message.data)); } catch (_) {} }
+    if (!own(message) || message.v !== 1) return;
+    if (message.event === 'joinStateChanged') {
+      for (const listener of [...listeners]) { try { listener(joinValue(message.data)); } catch (_) {} }
+    } else if (message.event === 'expansionStatusChanged') {
+      const status = expansionValue(message.data);
+      for (const listener of [...expansionListeners]) { try { listener(status); } catch (_) {} }
+    }
   });
   return Object.freeze({
     getPlayer: () => invoke('getPlayer', {}).then(player => ({ accountId: player.account_id, nickname: player.nickname })),
@@ -37,6 +49,11 @@ function createRWGame(transport) {
       serverId: server.server_id, name: server.name, available: server.available, online: server.online,
       currentPlayers: server.current_players, maxPlayers: server.max_players, closedMessage: server.closed_message,
     }))),
+    getExpansionStatus: () => invoke('getExpansionStatus', {}).then(expansionValue),
+    onExpansionStatusChanged: listener => {
+      if (typeof listener !== 'function') throw new TypeError('A listener function is required');
+      expansionListeners.add(listener); return () => expansionListeners.delete(listener);
+    },
     joinServer: options => {
       const value = typeof options === 'string' ? { serverId: options } : options;
       if (!own(value) || typeof value.serverId !== 'string') return Promise.reject(Object.assign(new Error('A server ID is required'), { code: 'invalid_server' }));

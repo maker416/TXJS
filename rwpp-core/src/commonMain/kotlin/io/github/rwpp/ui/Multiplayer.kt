@@ -866,7 +866,13 @@ fun MultiplayerView(
                 RWTextButton(
                     readI18n("multiplayer.host"),
                     leadingIcon = { Icon(Icons.Default.Build, null, modifier = Modifier.size(30.dp)) },
-                ) { hostDialogVisible = true }
+                ) {
+                    if (GameSessionController.switchingGameplayContent) {
+                        UI.showWarning(readI18n("mod.loadingMods"))
+                    } else {
+                        hostDialogVisible = true
+                    }
+                }
 
                 RWTextButton(
                     label = readI18n("multiplayer.apply24HourListPosition"),
@@ -1133,12 +1139,13 @@ fun MultiplayerView(
     }
 
     FilterSurfaceDialog(filterSurfaceDialogVisible) { filterSurfaceDialogVisible = false }
-    val hostModInventory = remember(hostDialogVisible) {
-        if (hostDialogVisible) HostModInventory.fromMods(modManager.getAllMods()) else HostModInventory()
+    val canInspectHostMods = hostDialogVisible && !GameSessionController.switchingGameplayContent
+    val hostModInventory = remember(canInspectHostMods) {
+        if (canInspectHostMods) HostModInventory.fromMods(modManager.getAllMods()) else HostModInventory()
     }
     val hostAccountLoggedIn = AccountSession.loggedIn && AccountSession.sessionSnapshotOrNull() != null
     HostGameDialog(
-        visible = hostDialogVisible,
+        visible = canInspectHostMods,
         modInventory = hostModInventory,
         isAccountLoggedIn = hostAccountLoggedIn,
         onDismissRequest = { hostDialogVisible = false },

@@ -88,6 +88,25 @@ class GamePortalBrowserBridgeTest {
         assertEquals(JsonPrimitive(true), binding.received?.get("anonymous"))
     }
 
+    @Test fun expansionStatusUsesTheTrustedBridgeAndRejectsUnexpectedParameters() = runTest {
+        val binding = Binding()
+        val dispatcher = GamePortalBrowserDispatcher(binding)
+        val url = "https://game.example/portal"
+        val epoch = dispatcher.beginDocument(url)
+        val snapshot = dispatcher.dispatch(
+            """{"v":1,"id":"status-1","method":"getExpansionStatus","params":{}}""",
+            url, true, epoch,
+        )
+        assertTrue(snapshot!!.contains("\"ok\":true"))
+        assertEquals(buildJsonObject {}, binding.received)
+        val forged = dispatcher.dispatch(
+            """{"v":1,"id":"status-2","method":"getExpansionStatus","params":{"endpoint":"evil:5123"}}""",
+            url, true, epoch,
+        )
+        assertTrue(forged!!.contains("invalid_request"))
+        assertEquals(1, binding.calls)
+    }
+
     @Test fun trustedPageQueryCanOptLegacyJoinIntoAnonymousMode() = runTest {
         val binding = Binding()
         val dispatcher = GamePortalBrowserDispatcher(binding)

@@ -424,7 +424,7 @@ Windows 透明菜单优先由 `DesktopLauncherOverlay` 的原生 `ComposeDialog`
 
 ## 主题美术包（`.rwtheme`）
 
-网游扩展包将模组和美术作为Direct v4单一不可变ZIP，在应用内部`expansions/`独立存放，绝不复制到普通modDir或.network缓存。`ContentProfiles`供两端原生scan后的额外来源注册与精确排他选择，`ExpansionContentController`只允许STARTING网游加入阶段激活；一次受控离线重载同时应用模组与美术，成功后才提交可见状态和CONTENT_READY。退房恢复原选择及原生modSettings，异常journal在原生首扫前处理；资源重启保护不能被恢复重载绕过。本地/单人/自建会话默认不允许使用扩展。版本只是标签，原ZIP SHA、各模组可移植树摘要和美术catalog均须校验。v4准入/恢复仍用现有唯一账本，旧服务器普通同步不变。见`docs/网游扩展包制作与接入.md`、`docs/网游扩展内容事务.md`。
+网游扩展包将模组和美术作为 Direct v4 单一不可变 ZIP，在应用内部 `expansions/` 独立存放，与普通 modDir 和 `.network` 缓存隔离。`ContentProfiles` 为两端原生扫描注册额外来源并精确选择启用集合。`ExpansionContentController` 在一次受控离线重载中同时应用模组和美术，成功后才提交可见状态和 `CONTENT_READY`。从网游退房或关闭网页时在玩法大厅保留已加载的扩展，通过网游标识、发布绑定和单位校验和复用。从玩法大厅返回第一主界面或进入其他需要普通内容的会话前恢复原选择、原生 modSettings 和主题。异常恢复记录在原生首次扫描前处理，触发资源重启保护时保留记录。扩展内容仅供对应网游使用。原 ZIP 的 SHA-256、各模组可移植树摘要和美术 catalog 均须校验。[网游扩展包制作与接入](docs/网游扩展包制作与接入.md) [网游扩展内容事务](docs/网游扩展内容事务.md)
 
 同一方法的多个Path注入必须保留完整先前方法体链；不得让后来的After覆盖Before，否则原生首次扫描恢复会失效。`Builder`按注入器产物修订标记作废旧生成库；修改该机制须执行注入链实测、Android完整生产注入DEX测试及实际引擎扫描测试。
 

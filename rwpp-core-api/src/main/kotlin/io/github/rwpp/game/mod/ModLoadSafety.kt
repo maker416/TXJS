@@ -133,7 +133,12 @@ object ModLoadSafety {
         }
     }
 
-    fun <T> run(stage: String, block: () -> T): T {
+    fun <T> run(stage: String, block: () -> T): T = runGuarded(stage, block)
+
+    /** Keep the failure journal and restart guard around suspendable reload phases. */
+    suspend fun <T> runSuspending(stage: String, block: suspend () -> T): T = runGuarded(stage) { block() }
+
+    private inline fun <T> runGuarded(stage: String, block: () -> T): T {
         val entry = ModLoadJournalEntry(UUID.randomUUID().toString(), session, stage, "", "")
         synchronized(this) {
             GameStartSafety.requireCanReload()

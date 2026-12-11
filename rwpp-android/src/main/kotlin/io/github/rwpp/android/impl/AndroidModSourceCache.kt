@@ -12,6 +12,8 @@ import com.corrodinggames.rts.gameFramework.e.g as DiskCache
 import com.corrodinggames.rts.gameFramework.i.a as EngineModManager
 import com.corrodinggames.rts.gameFramework.i.b as EngineMod
 import com.corrodinggames.rts.gameFramework.utility.aj as ZipLoader
+import io.github.rwpp.game.mod.ContentProfile
+import io.github.rwpp.game.mod.ContentProfiles
 import io.github.rwpp.game.mod.ModSourceTracker
 import io.github.rwpp.game.mod.archiveFile
 import io.github.rwpp.game.mod.archivePath
@@ -29,8 +31,16 @@ internal class AndroidModSourceCache(
     private val tracker = ModSourceTracker()
     private val selection = mutableMapOf<String, Pair<Boolean, Boolean>>()
     private val pendingChanges = linkedMapOf<String, MutableSet<String>>()
+    private var scannedExpansionSources = emptySet<String>()
 
     fun beforeScan(manager: EngineModManager) {
+        // A profile switch does not mutate the package archive, so ModSourceTracker will not
+        // invalidate its parsed images/sounds. Detach those keys before the ordinary units load.
+        if (!ContentProfiles.expansionActive && scannedExpansionSources.isNotEmpty()) {
+            val expansionSources = scannedExpansionSources
+            invalidateResources { key -> expansionSources.any { pathBelongsToSource(key, it) } }
+        }
+
         val mods = mods(manager)
         val zipKeys = synchronized(zipCache) { zipCache.keys.toList() }
         val aliases = (mods.flatMap(::paths) + zipKeys).mapNotNull(::archivePath).distinct()
@@ -72,6 +82,11 @@ internal class AndroidModSourceCache(
         }
         selection.clear()
         tracker.remember(mods.flatMap(::paths).mapNotNull(::archivePath).map(::source))
+        scannedExpansionSources = (ContentProfiles.current as? ContentProfile.Expansion)
+            ?.sources
+            ?.map { it.file.canonicalPath }
+            ?.toSet()
+            .orEmpty()
         pendingChanges.clear()
     }
 

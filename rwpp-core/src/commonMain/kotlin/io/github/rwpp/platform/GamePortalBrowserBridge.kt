@@ -80,7 +80,7 @@ internal class GamePortalBrowserDispatcher(private val binding: GamePortalBridge
         val params = input["params"] as? JsonObject ?: return failure("invalid_request", "Invalid bridge parameters")
         if ((input["v"] as? JsonPrimitive)?.intOrNull != 1 || input.keys.any { it !in setOf("v", "id", "method", "params") }) return failure("invalid_request", "Invalid bridge protocol")
         val allowedFields = when (method) {
-            "getPlayer", "getServers" -> emptySet()
+            "getPlayer", "getServers", "getExpansionStatus" -> emptySet()
             "authorize" -> setOf("nonce")
             "joinServer" -> setOf("server_id", "request_id", "anonymous")
             "cancelJoin" -> setOf("request_id")

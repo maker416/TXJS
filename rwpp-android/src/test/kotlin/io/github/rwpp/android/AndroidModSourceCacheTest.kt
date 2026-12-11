@@ -11,6 +11,9 @@ import android.app.Application
 import com.corrodinggames.rts.gameFramework.i.a as EngineModManager
 import com.corrodinggames.rts.gameFramework.i.b as EngineMod
 import com.corrodinggames.rts.gameFramework.utility.aj as ZipLoader
+import io.github.rwpp.game.mod.ContentModSource
+import io.github.rwpp.game.mod.ContentProfile
+import io.github.rwpp.game.mod.ContentProfiles
 import io.github.rwpp.android.impl.AndroidModSourceCache
 import io.github.rwpp.game.mod.ModSourceChanges
 import org.junit.runner.RunWith
@@ -69,6 +72,32 @@ class AndroidModSourceCacheTest {
         cache.beforeScan(manager)
         assertSame(original, manager.e.single())
         assertSame(handle, zipCache.getValue(file.path))
+    }
+
+    @Test fun returningToNormalInvalidatesOnlyImagesFromThePreviouslyScannedExpansion() = fixture { root ->
+        ContentProfiles.finishNormal()
+        val expansionDir = File(root, "expansions/game").apply { mkdirs() }
+        val file = File(expansionDir, "content.rwmod").apply { writeText("package") }
+        val manager = manager(mod(file, "content", disabled = false))
+        var invalidations = 0
+        var belongs: ((String) -> Boolean)? = null
+        val cache = AndroidModSourceCache(
+            resolve = { it },
+            cacheFile = { group, path -> diskFile(root, group, path) },
+            invalidateResources = { predicate -> invalidations++; belongs = predicate },
+        )
+
+        ContentProfiles.stage(ContentProfile.Expansion("game", "revision", listOf(ContentModSource("content", file))))
+        cache.afterScan(manager)
+        ContentProfiles.finishNormal()
+        cache.beforeScan(manager)
+
+        assertEquals(1, invalidations)
+        assertTrue(assertNotNull(belongs)("false:lazy:${file.path}/content/body.png"))
+        assertFalse(assertNotNull(belongs)("${file.path}2/content/body.png"))
+        cache.afterScan(manager)
+        cache.beforeScan(manager)
+        assertEquals(1, invalidations, "The transition cleanup should run once per successful profile change")
     }
 
     @Test fun interruptedScanPreservesThePendingDisabledSelectionForRetry() = fixture { root ->

@@ -212,6 +212,7 @@ fun App(
     }
 
     val game = koinInject<Game>()
+    val restoringGameplayHallContent = GameSessionController.restoringGameplayHallContent
 
     LaunchedEffect(game) { ModPlaytimeController.start(game) }
 
@@ -297,9 +298,14 @@ fun App(
                 Scaffold(
                     containerColor = Color.Transparent,
                     floatingActionButton = {
-                        if(game.isGameCouldContinue() && (showMainMenu || showMissionView || showSinglePlayerView || showSurvivalView)) {
+                        if (!GameSessionController.switchingGameplayContent &&
+                            (showMainMenu || showMissionView || showSinglePlayerView || showSurvivalView) &&
+                            game.isGameCouldContinue()
+                        ) {
                             FloatingActionButton(
-                                onClick = { game.continueGame() },
+                                onClick = {
+                                    if (!GameSessionController.switchingGameplayContent) game.continueGame()
+                                },
                                 shape = CircleShape,
                                 modifier = Modifier.padding(5.dp),
                                 containerColor = MaterialTheme.colorScheme.secondaryContainer,
@@ -821,9 +827,9 @@ fun App(
                         // 清除启动阶段残留的最后一个引擎加载消息（如 "init complete"），
                         // 避免重载弹窗一直显示陈旧文本。
                         if (!DirectModSyncController.shared.isApplyingMods.value) loadingMessage = ""
-                        // The portal already displays its expansion reload above the browser.
+                        // Keep portal-managed reloads inside the page so its join status remains visible and interactive.
                         val portalReload = launcherPage is LauncherPage.GamePortal &&
-                            ExpansionContentController.portalToken != null && ExpansionContentController.switching
+                            ExpansionContentController.portalManagedReloading
                         reloadingModViewVisible = !portalReload
                     }
                 }
@@ -835,7 +841,8 @@ fun App(
                 }
 
                 LoadingView(
-                    reloadingModViewVisible && !inRoomSyncActive && !directApplying && !ModSyncController.cancellingReload,
+                    reloadingModViewVisible && !inRoomSyncActive && !directApplying &&
+                        !ModSyncController.cancellingReload && !restoringGameplayHallContent,
                     onLoaded = {},
                     showProtectedModHint = true,
                     showMemoryUsage = true,
@@ -851,6 +858,24 @@ fun App(
                 ) {
                     message(readI18n("modSync.cancellingDetail", I18nType.RWPP))
                     null
+                }
+
+                if (restoringGameplayHallContent && (showMainMenu || launcherPage == LauncherPage.GameplayHall)) {
+                    Surface(
+                        modifier = Modifier.align(Alignment.TopCenter).padding(horizontal = 12.dp, vertical = 10.dp),
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        shadowElevation = 8.dp,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            UiCircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                            Text(readI18n("gamePortal.restoringContent"), style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
                 }
 
                 // 主动取消下载：进房前（尚未建立游戏连接）取消带外同步轻量段；

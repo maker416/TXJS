@@ -69,6 +69,7 @@ internal class GamePortalController(
     private data class Receipt(val serverId: String, val anonymous: Boolean, val state: String, val message: String? = null)
     private val receipts = LinkedHashMap<Pair<Long, String>, Receipt>()
     private val mutable = MutableStateFlow(GamePortalUiState())
+    private var expansionStatus = buildJsonObject { put("state", "not_started") }
     val state: StateFlow<GamePortalUiState> = mutable
 
     fun bindEvents(emitter: (String, JsonObject) -> Unit) { emit = emitter }
@@ -115,6 +116,7 @@ internal class GamePortalController(
                     put("closed_message", server.closedMessage)
                 }) } }
             }
+            "getExpansionStatus" -> expansionStatus
             "joinServer" -> startJoin(params)
             "cancelJoin" -> {
                 val id = params.text("request_id") ?: throw GamePortalException("invalid_request")
@@ -238,6 +240,12 @@ internal class GamePortalController(
     }
 
     fun dismissError() { mutable.value = mutable.value.copy(error = null, failure = null) }
+
+    fun updateExpansionStatus(status: JsonObject) {
+        if (expansionStatus == status) return
+        expansionStatus = status
+        if (document.get() > 0 && isActive()) emit("expansionStatusChanged", status)
+    }
 
     fun cancelJoin() {
         val attempt = mutable.value.attempt ?: return

@@ -76,7 +76,7 @@ internal suspend fun LoadingContext.joinNativeRoom(
         }
     }
     val onlineGameExpansion = request.onlineGame?.expansionBinding?.let {
-        io.github.rwpp.content.ExpansionJoinExpectation(request.onlineGame.appId, it, testIdentity)
+        io.github.rwpp.content.ExpansionJoinExpectation(request.onlineGame.appId, it, testIdentity, portalManaged = portal != null)
     }
     val onlineGameAppId = request.onlineGame?.appId
     val preloadedExpansion = request.onlineGame?.preloadedExpansion
@@ -93,6 +93,7 @@ internal suspend fun LoadingContext.joinNativeRoom(
             GameSessionController.beginSession(
                 allowExpansion = !hostSession,
                 portalExpansionToken = preloadedExpansion?.token,
+                portalExpansion = onlineGameExpansion.takeIf { portal != null },
             ) {
                 if (!withContext(Dispatchers.Main.immediate) {
                     if (!isCurrent()) false else {

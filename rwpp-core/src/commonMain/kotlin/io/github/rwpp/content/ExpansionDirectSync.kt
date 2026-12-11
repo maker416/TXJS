@@ -20,7 +20,12 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import java.io.IOException
 
-data class ExpansionJoinExpectation(val gameAppId: String, val binding: ExpansionBinding, val testIdentity: GameTestIdentity? = null)
+data class ExpansionJoinExpectation(
+    val gameAppId: String,
+    val binding: ExpansionBinding,
+    val testIdentity: GameTestIdentity? = null,
+    val portalManaged: Boolean = false,
+)
 
 /** Direct bytes alone cannot grant a game identity: approval is looked up by the actual TCP peer. */
 internal object ExpansionDirectSync {
@@ -65,7 +70,12 @@ internal object ExpansionDirectSync {
         }
         val authorization = ExpansionJoinExpectation(appId, binding, expected?.testIdentity)
         authorize(artifact, transport, authorization, identity.serverId)
-        val token = ExpansionContentController.prepare(requireNotNull(installed), appId)
+        val packageToLoad = requireNotNull(installed)
+        val token = if (expected?.portalManaged == true) {
+            ExpansionContentController.prepareForPortalJoin(packageToLoad, appId)
+        } else {
+            ExpansionContentController.prepare(packageToLoad, appId)
+        }
         try {
             ExpansionContentController.activate(token)
             authorize(artifact, transport, authorization, identity.serverId)

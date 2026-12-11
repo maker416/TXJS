@@ -72,7 +72,7 @@ class PortalExpansionHandle internal constructor(
 
     suspend fun close() = withContext(NonCancellable + Dispatchers.Main.immediate) {
         GameSessionController.withContentSessionLock {
-            if (ExpansionContentController.portalToken == token) ExpansionContentController.cancel(token)
+            if (ExpansionContentController.portalToken == token) ExpansionContentController.parkForReuse(token)
         }
     }
 }
@@ -128,6 +128,7 @@ internal object PortalExpansionSync {
             }
 
         var token: Long? = null
+        var reusedParked = false
         try {
             return withContext(Dispatchers.Main.immediate) {
                 GameSessionController.withContentSessionLock {
@@ -141,6 +142,13 @@ internal object PortalExpansionSync {
                     }
                     checkApproval()
                     progress(PortalExpansionProgress(PortalExpansionStage.VERIFYING))
+                    val claimed = ExpansionContentController.claimParkedForPortal(installed, game.getUnitsChecksum())
+                    if (claimed != null) {
+                        token = claimed
+                        reusedParked = true
+                        checkApproval()
+                        return@withContentSessionLock PortalExpansionHandle(key, claimed, game.getUnitsChecksum())
+                    }
                     val prepared = ExpansionContentController.prepareForPortal(installed, key.appId)
                     token = prepared
                     try {
@@ -164,7 +172,10 @@ internal object PortalExpansionSync {
                 withContext(NonCancellable + Dispatchers.Main.immediate) {
                     GameSessionController.withContentSessionLock {
                         if (ExpansionContentController.portalToken == abandoned) {
-                            runCatching { ExpansionContentController.cancel(abandoned) }.exceptionOrNull()?.let(error::addSuppressed)
+                            runCatching {
+                                if (reusedParked) ExpansionContentController.parkForReuse(abandoned)
+                                else ExpansionContentController.cancel(abandoned)
+                            }.exceptionOrNull()?.let(error::addSuppressed)
                         }
                     }
                 }

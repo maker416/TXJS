@@ -14,7 +14,7 @@ function fixture({ iframe = false } = {}) {
   const sent = [], events = [];
   const page = { Promise, Object, Error, TypeError, Event: class Event { constructor(type) { this.type = type; } }, dispatchEvent: event => events.push(event.type) };
   const window = { wrappedJSObject: page }; window.top = iframe ? {} : window;
-  vm.runInNewContext(sdk + '\n' + driver, {
+  vm.runInNewContext(mirror + '\n' + driver, {
     window, location: { origin: 'https://game.example' }, setTimeout, clearTimeout, Promise, crypto: require('node:crypto').webcrypto,
     cloneInto: value => structuredClone(value), exportFunction: (fn, target, options) => { if (options) target[options.defineAs] = fn; return fn; },
     browser: { runtime: { connectNative: name => {
@@ -59,6 +59,27 @@ test('join events use camelCase, unsubscribe works, disconnect rejects pending r
   assert.deepEqual(JSON.parse(JSON.stringify(p.sent.at(-1).payload.params)), { server_id: 's-1', request_id: 'r-1' });
   p.disconnect(); await assert.rejects(request, /closed/);
   await assert.rejects(p.page.rwGame.getServers(), /unavailable/);
+});
+
+test('expansion status snapshot and change events are available to the portal page', async () => {
+  const p = fixture(); p.receive({ type: 'init', origin: 'https://game.example' });
+  const values = [], unsubscribe = p.page.rwGame.onExpansionStatusChanged(value => values.push(value));
+  p.receive({ type: 'event', payload: { v: 1, event: 'expansionStatusChanged', data: {
+    state: 'syncing', stage: 'downloading', bytes: 128, total: 1024, endpoint: 'must-not-expose',
+  } } });
+  assert.deepEqual(values, [{ state: 'syncing', stage: 'downloading', bytes: 128, total: 1024 }]);
+  unsubscribe();
+  p.receive({ type: 'event', payload: { v: 1, event: 'expansionStatusChanged', data: { state: 'ready' } } });
+  assert.equal(values.length, 1);
+
+  const snapshot = p.page.rwGame.getExpansionStatus(); await new Promise(resolve => setImmediate(resolve));
+  const envelope = p.sent.at(-1).payload;
+  assert.equal(envelope.method, 'getExpansionStatus');
+  assert.deepEqual(JSON.parse(JSON.stringify(envelope.params)), {});
+  p.receive({ type: 'reply', payload: { v: 1, id: envelope.id, ok: true, result: {
+    state: 'syncing', stage: 'reloading', bytes: 0, total: 0, endpoint: 'must-not-expose',
+  } } });
+  assert.deepEqual(await snapshot, { state: 'syncing', stage: 'reloading', bytes: 0, total: 0 });
 });
 
 test('join forwards an explicit anonymous boolean and rejects invalid values before dispatch', async () => {

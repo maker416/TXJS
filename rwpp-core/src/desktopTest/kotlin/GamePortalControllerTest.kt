@@ -85,6 +85,27 @@ class GamePortalControllerTest {
         assertEquals(0, prepares)
     }
 
+    @Test fun expansionStatusCanBeReadAndPublishesChangesToTheCurrentPage() = runTest {
+        val subject = controller(this)
+        val published = mutableListOf<Pair<String, JsonObject>>()
+        subject.bindEvents { name, data -> published += name to data }
+        val status = buildJsonObject {
+            put("state", "syncing")
+            put("stage", "downloading")
+            put("bytes", 128L)
+            put("total", 1024L)
+        }
+        subject.updateExpansionStatus(status)
+        assertEquals(status, subject.request("getExpansionStatus", buildJsonObject {}))
+        assertTrue(published.isEmpty())
+
+        subject.onDocumentChanged()
+        advanceUntilIdle()
+        subject.updateExpansionStatus(buildJsonObject { put("state", "ready") })
+        assertEquals("expansionStatusChanged", published.single().first)
+        assertEquals("ready", published.single().second["state"]!!.jsonPrimitive.content)
+    }
+
     @Test fun optionalAppearanceDeclineContinuesWithDefaultAndCancelMatchesRequest() = runTest {
         consent = true
         val subject = controller(this)

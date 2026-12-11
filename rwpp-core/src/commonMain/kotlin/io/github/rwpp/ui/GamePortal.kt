@@ -48,6 +48,8 @@ import io.github.rwpp.widget.AnimatedAlertDialog
 import io.github.rwpp.widget.UiCircularProgressIndicator
 import io.github.rwpp.widget.UiLinearProgressIndicator
 import kotlinx.coroutines.*
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.koin.compose.koinInject
 import org.slf4j.LoggerFactory
 
@@ -245,6 +247,9 @@ private fun GamePortalHomepage(
         onDispose { controller.close() }
     }
     val invalidated = (expansion as? PortalExpansionState.Failed)?.reason == PortalExpansionFailure.CHANGED
+    SideEffect {
+        controller.updateExpansionStatus(expansion.toBridgeStatus(approved.expansionBinding != null, returningFromRoom))
+    }
     LaunchedEffect(controller, active, preload, syncRetry, invalidated) {
         if (!preload || !active || invalidated) return@LaunchedEffect
         val preloadJob = currentCoroutineContext().job
@@ -252,6 +257,7 @@ private fun GamePortalHomepage(
             expansion = PortalExpansionState.Syncing()
             var handle: PortalExpansionHandle? = null
             try {
+                io.github.rwpp.game.GameStartSafety.requireCanReload()
                 val loaded = PortalExpansionSync.load(approved, controller::isInteractive, refresh) { progress ->
                     withContext(Dispatchers.Main.immediate) {
                         expansion = PortalExpansionState.Syncing(progress)
@@ -491,6 +497,37 @@ internal sealed interface PortalExpansionState {
         is Syncing -> "expansion_sync_in_progress"
         is Ready -> if (handle.isReady()) null else "expansion_sync_required"
         is Failed -> if (reason == PortalExpansionFailure.CHANGED) "expansion_sync_required" else "expansion_sync_failed"
+    }
+}
+
+private fun PortalExpansionState?.toBridgeStatus(hasExpansion: Boolean, returningFromRoom: Boolean) = buildJsonObject {
+    when (this@toBridgeStatus) {
+        null -> put("state", when {
+            !hasExpansion -> "not_required"
+            returningFromRoom -> "deferred"
+            else -> "not_started"
+        })
+        is PortalExpansionState.Syncing -> {
+            put("state", "syncing")
+            put("stage", when (progress.stage) {
+                PortalExpansionStage.CHECKING -> "checking"
+                PortalExpansionStage.DOWNLOADING -> "downloading"
+                PortalExpansionStage.VERIFYING -> "verifying"
+                PortalExpansionStage.INSTALLING -> "installing"
+                PortalExpansionStage.RELOADING -> "reloading"
+            })
+            put("bytes", progress.bytes)
+            put("total", progress.total)
+        }
+        is PortalExpansionState.Ready -> put("state", "ready")
+        is PortalExpansionState.Failed -> {
+            put("state", "failed")
+            put("error", when (reason) {
+                PortalExpansionFailure.SYNC -> "sync"
+                PortalExpansionFailure.CHANGED -> "changed"
+                PortalExpansionFailure.PAUSED_GAME -> "paused_game"
+            })
+        }
     }
 }
 

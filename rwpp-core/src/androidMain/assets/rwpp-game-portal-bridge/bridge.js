@@ -18,7 +18,7 @@
     const page = window.wrappedJSObject;
     if (!page || !page.Promise || !page.Object) return;
     const api = createRWGame(transport), output = new page.Object();
-    for (const method of ['getPlayer', 'authorize', 'getServers', 'joinServer', 'cancelJoin']) {
+    for (const method of ['getPlayer', 'authorize', 'getServers', 'getExpansionStatus', 'joinServer', 'cancelJoin']) {
       exportFunction((arg) => new page.Promise(exportFunction((resolve, reject) => {
         let safe;
         try {
@@ -26,6 +26,7 @@
           else if (arg && typeof arg === 'object') {
             if (method === 'authorize') safe = { nonce: arg.nonce };
             else if (method === 'joinServer') safe = { serverId: arg.serverId, requestId: arg.requestId, anonymous: arg.anonymous };
+            else if (method === 'getExpansionStatus') safe = {};
             else safe = { requestId: arg.requestId };
           }
           Promise.resolve(api[method](safe)).then(value => resolve(cloneInto(value, page)), error => {
@@ -39,6 +40,11 @@
       const unsubscribe = api.onJoinStateChanged(value => listener(cloneInto(value, page)));
       return exportFunction(unsubscribe, page);
     }, output, { defineAs: 'onJoinStateChanged' });
+    exportFunction(listener => {
+      if (typeof listener !== 'function') throw new page.TypeError('A listener function is required');
+      const unsubscribe = api.onExpansionStatusChanged(value => listener(cloneInto(value, page)));
+      return exportFunction(unsubscribe, page);
+    }, output, { defineAs: 'onExpansionStatusChanged' });
     Object.defineProperty(page, 'rwGame', { value: output, writable: false, configurable: false });
     page.dispatchEvent(new page.Event('rwGameReady'));
   }

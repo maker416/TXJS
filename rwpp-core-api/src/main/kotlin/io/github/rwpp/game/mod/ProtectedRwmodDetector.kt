@@ -46,6 +46,20 @@ object ProtectedRwmodDetector {
         engineMods: List<Mod>,
         enabledByFileName: Map<String, Boolean>?,
         searchDirs: List<File>,
+    ): List<String> = displayNamesOfEnabledCandidates(
+        engineMods.map { ProtectedRwmodCandidate(it.path, it.name, it.isEnabled) },
+        enabledByFileName,
+        searchDirs,
+    )
+
+    /**
+     * Detects protected archives from immutable engine metadata. Android callers capture these values on
+     * the UI thread, then inspect ZIP central directories on IO without retaining engine objects.
+     */
+    fun displayNamesOfEnabledCandidates(
+        engineMods: List<ProtectedRwmodCandidate>,
+        enabledByFileName: Map<String, Boolean>?,
+        searchDirs: List<File>,
     ): List<String> {
         val engineFileNames = engineMods
             .map { File(it.path).name.lowercase(Locale.ROOT) }
@@ -65,7 +79,7 @@ object ProtectedRwmodDetector {
         for (mod in engineMods) {
             val file = File(mod.path)
             val enabled = enabledByFileName?.let { resolveModEnabledByFileName(listOf(file.path), it) } ?: mod.isEnabled
-            if (enabled) consider(file, mod.name)
+            if (enabled) consider(file, mod.displayName)
         }
 
         for (dir in searchDirs) {
@@ -108,3 +122,9 @@ object ProtectedRwmodDetector {
         return false
     }
 }
+
+data class ProtectedRwmodCandidate(
+    val path: String,
+    val displayName: String,
+    val isEnabled: Boolean,
+)

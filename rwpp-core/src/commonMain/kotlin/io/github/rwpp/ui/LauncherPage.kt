@@ -11,6 +11,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.rwpp.account.OfficialShopVisibility
+import io.github.rwpp.core.GameSessionController
 import io.github.rwpp.platform.checkUiThread
 import io.github.rwpp.net.games.GameTestAccess
 import kotlin.properties.ReadWriteProperty
@@ -113,8 +114,7 @@ fun navigateTo(page: LauncherPage) {
     if (launcherPage == page || !page.canOpen()) return
     val previous = launcherPage
     if (previous.canOpen()) pageStack.addLast(previous)
-    launcherNavigationTransition = LauncherNavigationTransition(previous, page, NavigationDirection.Forward)
-    launcherPage = page
+    applyNavigation(previous, page, NavigationDirection.Forward)
 }
 
 /** 返回上一级：弹出栈顶；栈空（或栈顶即主菜单）时回主菜单。 */
@@ -123,10 +123,7 @@ fun navigateBack() {
     val previous = launcherPage
     var target = pageStack.removeLastOrNull() ?: LauncherPage.MainMenu
     while (!target.canOpen()) target = pageStack.removeLastOrNull() ?: LauncherPage.MainMenu
-    if (previous != target) {
-        launcherNavigationTransition = LauncherNavigationTransition(previous, target, NavigationDirection.Backward)
-    }
-    launcherPage = target
+    if (previous != target) applyNavigation(previous, target, NavigationDirection.Backward)
 }
 
 /**
@@ -138,8 +135,15 @@ fun resetNavigation(page: LauncherPage) {
     if (!page.canOpen()) return
     val previous = launcherPage
     pageStack.clear()
-    launcherNavigationTransition = LauncherNavigationTransition(previous, page, NavigationDirection.Reset)
-    launcherPage = page
+    applyNavigation(previous, page, NavigationDirection.Reset)
+}
+
+private fun applyNavigation(previous: LauncherPage, target: LauncherPage, direction: NavigationDirection) {
+    launcherNavigationTransition = LauncherNavigationTransition(previous, target, direction)
+    launcherPage = target
+    if (previous == LauncherPage.GameplayHall && target == LauncherPage.MainMenu) {
+        GameSessionController.onGameplayHallExited()
+    }
 }
 
 /** 仅当当前页面是 [page] 时返回上一级；否则视为过期调用，忽略。 */

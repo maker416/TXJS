@@ -60,6 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import io.github.rwpp.content.ExpansionPackages
+import io.github.rwpp.core.GameSessionController
 import io.github.rwpp.event.broadcastIn
 import io.github.rwpp.event.events.CloseUIPanelEvent
 import io.github.rwpp.game.map.GameMap
@@ -69,6 +70,7 @@ import io.github.rwpp.rwpp_core.generated.resources.Res
 import io.github.rwpp.rwpp_core.generated.resources.extension_30
 import io.github.rwpp.rwpp_core.generated.resources.file_open
 import io.github.rwpp.rwpp_core.generated.resources.launcher_maps
+import io.github.rwpp.widget.ExitButton
 import io.github.rwpp.widget.animateUiColorAsState
 import io.github.rwpp.widget.animateUiFloatAsState
 import io.github.rwpp.widget.uiAnimationsEnabled
@@ -206,6 +208,20 @@ fun ModsMapsSegmentedControl(
  */
 @Composable
 fun ModsAndMapsView(onLoadSavedGame: suspend (GameMap) -> Unit, onExit: () -> Unit) {
+    // Mounting these tabs can read the engine's mutable mod and map lists.
+    if (GameSessionController.switchingGameplayContent) {
+        BackHandler(true, onBack = onExit)
+        ExpandedCard {
+            Box(Modifier.fillMaxSize()) {
+                LocalContentEmptyState(
+                    message = readI18n("mod.loadingMods"),
+                    modifier = Modifier.fillMaxSize(),
+                )
+                ExitButton(onExit)
+            }
+        }
+        return
+    }
     val cache = remember { LocalContentSessionCache() }
     var tab by rememberSaveable {
         val initial = UI.pendingModsMapsTab ?: ModsMapsTab.Mods

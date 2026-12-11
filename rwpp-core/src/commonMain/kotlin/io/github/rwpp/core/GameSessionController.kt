@@ -10,14 +10,21 @@ package io.github.rwpp.core
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import io.github.rwpp.content.ExpansionContentController
+import io.github.rwpp.content.ExpansionJoinExpectation
 import io.github.rwpp.platform.checkUiThread
 import io.github.rwpp.game.AnonymousPlayerNames
 import io.github.rwpp.game.Game
+import io.github.rwpp.game.GameStartSafety
+import io.github.rwpp.game.mod.ContentProfiles
+import io.github.rwpp.i18n.readI18n
 import io.github.rwpp.ui.LauncherPage
+import io.github.rwpp.ui.UI
 import io.github.rwpp.ui.launcherPage
 import io.github.rwpp.ui.navigateTo
 import io.github.rwpp.ui.resetNavigation
 import io.github.rwpp.logger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -43,6 +50,8 @@ object GameSessionController {
     private val lifecycle = SessionLifecycle(Dispatchers.Main.immediate)
     private var roomViewDisposed: Deferred<Unit>? = null
     val sessionPhase: SessionPhase get() = lifecycle.sessionPhase
+    val restoringGameplayHallContent: Boolean get() = lifecycle.restoringGameplayHallContent
+    val switchingGameplayContent: Boolean get() = restoringGameplayHallContent || ExpansionContentController.switching
     /** Entry page to reopen when a multiplayer session ends outside normal back navigation. */
     var multiplayerReturnPage: LauncherPage = LauncherPage.Multiplayer
         internal set
@@ -51,27 +60,55 @@ object GameSessionController {
     suspend fun <T> beginSession(
         allowExpansion: Boolean = false,
         portalExpansionToken: Long? = null,
+        portalExpansion: ExpansionJoinExpectation? = null,
         action: suspend () -> T,
     ): T? {
         if (!MatchStartController.ensureCanStart()) return null
         suspend fun expansionBlocked(): Boolean = withContext(Dispatchers.Main.immediate) {
-            val portalToken = io.github.rwpp.content.ExpansionContentController.portalToken
+            val portalToken = ExpansionContentController.portalToken
+            if (ExpansionContentController.parkedToken != null && portalExpansionToken == null) return@withContext false
             if (portalToken != portalExpansionToken ||
-                !allowExpansion && io.github.rwpp.game.mod.ContentProfiles.expansionActive) {
-                io.github.rwpp.ui.UI.showWarning(io.github.rwpp.i18n.readI18n("expansion.localGameUnavailable"))
+                !allowExpansion && ContentProfiles.expansionActive) {
+                UI.showWarning(readI18n("expansion.localGameUnavailable"))
                 true
             } else false
         }
         return lifecycle.beginSession(waitForPortalContent = portalExpansionToken == null, canStart = {
             // Do not replace IN_ROOM by STARTING when rejecting a local game. A real close still owns its barrier.
-            sessionPhase == SessionPhase.CLOSING || !expansionBlocked()
+            !GameStartSafety.requiresRestart && (sessionPhase == SessionPhase.CLOSING || !expansionBlocked())
         }) {
+            // Direct validates a portal's requested expansion before claiming a match or switching content.
+            if (!allowExpansion || portalExpansion == null && portalExpansionToken == null) {
+                try {
+                    ExpansionContentController.releaseParked()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    withContext(Dispatchers.Main.immediate) { onGameplayHallRestoreFailed(error) }
+                    return@beginSession null
+                }
+            }
             if (expansionBlocked()) null else {
                 AnonymousPlayerNames.clear()
                 action()
             }
         }
     }
+
+    internal fun onGameplayHallExited() {
+        checkUiThread()
+        if (GameStartSafety.requiresRestart ||
+            ExpansionContentController.parkedToken == null && !lifecycle.hasPortalWork) return
+        lifecycle.scheduleGameplayHallRestore(::onGameplayHallRestoreFailed, ExpansionContentController::releaseParked)
+    }
+
+    private fun onGameplayHallRestoreFailed(error: Exception) {
+        GameStartSafety.markLoadFailed()
+        logger.error("Could not restore ordinary content", error)
+        UI.showWarning(readI18n("gamePortal.cleanupFailed"))
+    }
+
+    internal suspend fun awaitGameplayHallExit() = lifecycle.awaitGameplayHallRestore()
 
     internal suspend fun <T> withContentSessionLock(action: suspend () -> T): T =
         lifecycle.withStartLock(action)
@@ -203,6 +240,10 @@ internal class SessionLifecycle(private val mainDispatcher: CoroutineDispatcher)
         val released = CompletableDeferred<Unit>()
     }
     private var portalContent: PortalContent? = null
+    private var gameplayHallRestore: Deferred<Unit>? = null
+    var restoringGameplayHallContent by mutableStateOf(false)
+        private set
+    val hasPortalWork: Boolean get() = portalContent != null || closeJob?.isCompleted == false || startMutex.isLocked
     // 必要退房清理不随 App 重建取消；action 不应依赖已销毁组合的 frame clock。
     private val closeScope = CoroutineScope(SupervisorJob() + mainDispatcher)
 
@@ -221,6 +262,7 @@ internal class SessionLifecycle(private val mainDispatcher: CoroutineDispatcher)
         val owner = PortalContent(isCurrent)
         try {
             withContext(mainDispatcher) {
+                awaitGameplayHallRestore()
                 awaitInactivePortalContent()
                 if (!isCurrent()) return@withContext
                 check(portalContent == null) { "Another portal still owns the expansion" }
@@ -233,6 +275,32 @@ internal class SessionLifecycle(private val mainDispatcher: CoroutineDispatcher)
                 owner.released.complete(Unit)
             }
         }
+    }
+
+    fun scheduleGameplayHallRestore(onFailure: (Exception) -> Unit, action: suspend () -> Unit) {
+        if (gameplayHallRestore?.isCompleted == false) return
+        val outgoingPortal = portalContent
+        restoringGameplayHallContent = true
+        gameplayHallRestore = closeScope.async(start = CoroutineStart.LAZY) {
+            try {
+                // The outgoing page may still need startMutex to finish parking its extension.
+                outgoingPortal?.released?.await()
+                awaitClose()
+                withStartLock(action)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                onFailure(error)
+            } finally {
+                restoringGameplayHallContent = false
+            }
+        }.also { it.start() }
+    }
+
+    suspend fun awaitGameplayHallRestore() = withContext(mainDispatcher) {
+        val restoration = gameplayHallRestore ?: return@withContext
+        restoration.await()
+        if (gameplayHallRestore === restoration) gameplayHallRestore = null
     }
 
     suspend fun awaitClose() = withContext(mainDispatcher) {
@@ -255,6 +323,7 @@ internal class SessionLifecycle(private val mainDispatcher: CoroutineDispatcher)
         // A join leaving the portal waits for disposal; the portal's own join must be able to finish first.
         if (waitForPortalContent && !nonPortalStartMutex.tryLock()) return null
         try {
+            awaitGameplayHallRestore()
             if (waitForPortalContent) awaitInactivePortalContent()
             if (!canStart() || !startMutex.tryLock()) return null
             try {

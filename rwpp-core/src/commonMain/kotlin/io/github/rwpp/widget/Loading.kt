@@ -30,6 +30,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.rwpp.core.LoadingContext
 import io.github.rwpp.game.mod.Mod
+import io.github.rwpp.game.mod.ProtectedRwmodCandidate
 import io.github.rwpp.game.mod.ProtectedRwmodDetector
 import io.github.rwpp.i18n.I18nType
 import io.github.rwpp.i18n.readI18n
@@ -59,6 +60,19 @@ fun refreshProtectedModLoadHint(
         enabledByFileName,
         listOf(File(modDir), File(internalModDir)),
     )
+}
+
+fun protectedModLoadHintNames(
+    candidates: List<ProtectedRwmodCandidate>,
+    enabledByFileName: Map<String, Boolean>?,
+): List<String> = ProtectedRwmodDetector.displayNamesOfEnabledCandidates(
+    candidates,
+    enabledByFileName,
+    listOf(File(modDir), File(internalModDir)),
+)
+
+fun setProtectedModLoadHint(names: List<String>) {
+    loadingProtectedModNames = names
 }
 
 /** 启动阶段尚无引擎模组列表时，按磁盘上的 `.rwmod` 扫描加固包。 */

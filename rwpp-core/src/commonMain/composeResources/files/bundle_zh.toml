@@ -1653,6 +1653,7 @@ testPortalUnavailable = "玩法主页尚未发布或已暂停，暂不可进入�
 maintenance = "入口维护中"
 cancelling = "正在取消加入并恢复游戏内容，请稍候…"
 cleanupFailed = "游戏内容恢复未能完成，请重新启动客户端后再试。"
+restoringContent = "正在恢复普通模组和美术资源…"
 loading = "正在打开网游入口…"
 unavailable = "该网游的网页入口暂不可用，请稍后重试。"
 back = "返回玩法大厅"

@@ -1652,6 +1652,7 @@ testPortalUnavailable = "The game homepage is unpublished or suspended. Test acc
 maintenance = "Portal maintenance"
 cancelling = "Cancelling the connection and restoring game content…"
 cleanupFailed = "Could not finish restoring game content. Please restart the client before trying again."
+restoringContent = "Restoring ordinary mods and game art…"
 loading = "Opening game portal…"
 unavailable = "This game portal is currently unavailable. Please try again later."
 back = "Back to the gameplay hall"

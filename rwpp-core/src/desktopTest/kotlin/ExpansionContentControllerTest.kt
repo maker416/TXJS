@@ -40,6 +40,8 @@ import io.github.rwpp.theme.personalizedThemeCatalog
 import io.github.rwpp.theme.validateThemeToml
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -49,6 +51,7 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -76,6 +79,7 @@ class ExpansionContentControllerTest {
     private var persisted = baseline
     private var loads = 0
     private var failExpansion = false
+    private var assertPortalReloadStateDuringApply = false
     private var recoveryBlocked = false
     private var singlePlayerPaused = false
     private var token: Long? = null
@@ -99,6 +103,9 @@ class ExpansionContentControllerTest {
                 "restoreModSettings" -> { persisted = args!![0] as ModSettingsSnapshot; Unit }
                 "applyContentProfile" -> {
                     val profile = args!![0] as ContentProfile
+                    if (assertPortalReloadStateDuringApply && profile is ContentProfile.Expansion) {
+                        assertTrue(ExpansionContentController.portalManagedReloading)
+                    }
                     loads++
                     ContentProfiles.stage(profile)
                     if (profile is ContentProfile.Expansion) {
@@ -152,7 +159,9 @@ class ExpansionContentControllerTest {
     }
 
     @AfterTest fun cleanup() = runBlocking {
+        GameSessionController.awaitGameplayHallExit()
         token?.let { ExpansionContentController.cancel(it) }
+        ExpansionContentController.releaseParked()
         withContext(Dispatchers.Main) {
             ArtThemeController.apply(null)
             ArtThemeController.themeRootOverride = null
@@ -244,8 +253,126 @@ class ExpansionContentControllerTest {
         assertTrue(ExpansionContentController.isActive(installed.sha256))
         assertEquals(1, loads)
         DisconnectEvent("test").broadcast()
+        assertEquals(current, ExpansionContentController.parkedToken)
+        assertEquals(1, loads)
+        withContext(Dispatchers.Main) { GameSessionController.onGameplayHallExited() }
+        GameSessionController.awaitGameplayHallExit()
         assertEquals(2, loads)
         assertSame(original, ArtThemeController.activeTheme)
+    }
+
+    @Test fun portalJoinReloadIsMarkedAsManagedWithoutAWebpagePreloadHandle() = runBlocking {
+        val current = ExpansionContentController.prepareForPortalJoin(installed, gameId).also { token = it }
+
+        assertNull(ExpansionContentController.portalToken)
+        assertFalse(ExpansionContentController.portalManagedReloading)
+        assertPortalReloadStateDuringApply = true
+        GameSessionController.beginSession(allowExpansion = true) {
+            ExpansionContentController.activate(current)
+        }
+
+        assertFalse(ExpansionContentController.portalManagedReloading)
+        assertTrue(ExpansionContentController.isActive(installed.sha256))
+        assertEquals(1, loads)
+    }
+
+    @Test fun portalExitParksLoadedExpansionAndReentryClaimsItWithoutAnotherReload() = runBlocking {
+        val current = ExpansionContentController.prepareForPortal(installed, gameId).also { token = it }
+        ExpansionContentController.activate(current)
+        val oldHandle = PortalExpansionHandle(PortalExpansionKey(gameId, installed.binding, "8.8.8.8:5125"), current, 1)
+
+        oldHandle.close()
+        assertTrue(ExpansionContentController.isActive(installed.sha256))
+        assertEquals(current, ExpansionContentController.parkedToken)
+
+        val claimed = assertNotNull(ExpansionContentController.claimParkedForPortal(installed, 1))
+        token = claimed
+        assertNotEquals(current, claimed)
+        assertEquals(1, loads)
+        assertTrue(PortalExpansionHandle(oldHandle.key, claimed, 1).isReady())
+        oldHandle.close()
+        assertTrue(ExpansionContentController.isActive(installed.sha256), "A stale portal handle must not release a claimed session")
+        assertEquals(1, loads)
+
+        val newHandle = PortalExpansionHandle(oldHandle.key, claimed, 1)
+        newHandle.close()
+        val reopened = assertNotNull(ExpansionContentController.claimParkedForPortal(installed, 1))
+        token = reopened
+        assertNotEquals(claimed, reopened)
+        assertTrue(PortalExpansionHandle(oldHandle.key, reopened, 1).isReady())
+        assertEquals(1, loads)
+    }
+
+    @Test fun parkedExpansionIsRestoredBeforeAnUnrelatedSessionStarts() = runBlocking {
+        val current = ExpansionContentController.prepareForPortal(installed, gameId).also { token = it }
+        ExpansionContentController.activate(current)
+        ExpansionContentController.parkForReuse(current)
+        assertTrue(ExpansionContentController.isActive(installed.sha256))
+
+        GameSessionController.beginSession { assertNull(ExpansionContentController.activeSha) }
+        assertEquals(2, loads)
+        assertNull(ExpansionContentController.parkedToken)
+    }
+
+    @Test fun switchingParkedPortalExpansionLoadsOnlyTheNewTarget() = runBlocking {
+        val ordinaryTheme = ArtThemeController.activeTheme
+        val firstToken = ExpansionContentController.prepareForPortal(installed, gameId).also { token = it }
+        ExpansionContentController.activate(firstToken)
+        ExpansionContentController.parkForReuse(firstToken)
+        val second = packageFile(version = "2.0.0")
+
+        val secondToken = ExpansionContentController.prepareForPortal(second, gameId).also { token = it }
+        ExpansionContentController.activate(secondToken)
+
+        assertEquals(2, loads)
+        assertTrue(ExpansionContentController.isActive(second.sha256))
+        assertFalse(ExpansionContentController.isActive(installed.sha256))
+        assertEquals(baseline, persisted)
+
+        ExpansionContentController.cancel(secondToken)
+        assertEquals(3, loads)
+        assertNull(ExpansionContentController.activeSha)
+        assertSame(ordinaryTheme, ArtThemeController.activeTheme)
+    }
+
+    @Test fun hallExitRestoresParkedExpansionBeforeStartingAnotherSession() = runBlocking {
+        val current = ExpansionContentController.prepareForPortal(installed, gameId).also { token = it }
+        ExpansionContentController.activate(current)
+        ExpansionContentController.parkForReuse(current)
+
+        withTimeout(5_000) {
+            val locked = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val holdingLock = async {
+                GameSessionController.withContentSessionLock {
+                    locked.complete(Unit)
+                    release.await()
+                }
+            }
+            locked.await()
+            try {
+                withContext(Dispatchers.Main) {
+                    GameSessionController.onGameplayHallExited()
+                    GameSessionController.onGameplayHallExited()
+                }
+                val starting = async(start = CoroutineStart.UNDISPATCHED) {
+                    GameSessionController.beginSession {
+                        assertNull(ExpansionContentController.activeSha)
+                        loads
+                    }
+                }
+                assertFalse(starting.isCompleted)
+                assertEquals(1, loads)
+                release.complete(Unit)
+                assertEquals(2, starting.await())
+            } finally {
+                release.complete(Unit)
+                holdingLock.await()
+            }
+        }
+        GameSessionController.awaitGameplayHallExit()
+        assertEquals(2, loads)
+        assertNull(ExpansionContentController.parkedToken)
     }
 
     @Test fun portalCannotReplaceAPausedSinglePlayerScene() = runBlocking {
@@ -303,6 +430,51 @@ class ExpansionContentControllerTest {
         }
     }
 
+    @Test fun portalRoomCanRejoinWithoutAWebpagePreloadHandle() = runBlocking {
+        val current = ExpansionContentController.prepareForPortal(installed, gameId).also { token = it }
+        ExpansionContentController.activate(current)
+        withContext(Dispatchers.Main) {
+            ExpansionContentController.onRoomOpened(current)
+            GameSessionController.onRoomOpened()
+        }
+        DisconnectEvent("test").broadcast()
+        withContext(Dispatchers.Main) { GameSessionController.onExternalSessionEnd() }
+        assertEquals(current, ExpansionContentController.parkedToken)
+
+        val expected = ExpansionJoinExpectation(gameId, installed.binding, portalManaged = true)
+        val artifact = DirectContentArtifact(installed.name, EXPANSION_MEDIA_TYPE, installed.version, installed.size, installed.sha256)
+        val transport = FakeTransport(peerEndpoint = "127.0.0.1:5123")
+        MockWebServer().use { platform ->
+            platform.start(java.net.InetAddress.getByName("127.0.0.1"), 0)
+            val identity = Json.encodeToString(VerifiedGameServer.serializer(),
+                VerifiedGameServer("server", gameId, expansionBinding = installed.binding))
+            repeat(3) { platform.enqueue(MockResponse().setBody("""{"data":$identity}""")) }
+            val property = "rwjs.openPlatform.url"
+            val previous = System.setProperty(property, "http://127.0.0.1:${platform.port}")
+            try {
+                val joined = assertNotNull(GameSessionController.beginSession(allowExpansion = true, portalExpansion = expected) {
+                    assertEquals(current, ExpansionContentController.parkedToken)
+                    val reused = ExpansionDirectSync.prepareAndActivate(artifact, transport, expected, allowDownload = false) {}
+                    token = reused
+                    withContext(Dispatchers.Main) {
+                        ExpansionContentController.onRoomOpened(reused)
+                        GameSessionController.onRoomOpened()
+                    }
+                    reused
+                })
+                assertNotEquals(current, joined)
+                assertEquals(1, loads)
+                assertEquals(3, platform.requestCount)
+                DisconnectEvent("test").broadcast()
+                withContext(Dispatchers.Main) { GameSessionController.onExternalSessionEnd() }
+                assertEquals(joined, ExpansionContentController.parkedToken)
+                assertEquals(1, loads)
+            } finally {
+                if (previous == null) System.clearProperty(property) else System.setProperty(property, previous)
+            }
+        }
+    }
+
     @Test fun syncOnlyManifestMustMatchThePublishedArtifactAndHaveNoRoom() {
         val key = PortalExpansionKey(gameId, installed.binding, "8.8.8.8:5125")
         val artifact = DirectContentArtifact(installed.name, EXPANSION_MEDIA_TYPE, installed.version, installed.size, installed.sha256)
@@ -346,7 +518,7 @@ class ExpansionContentControllerTest {
         assertEquals(next, ExpansionContentController.currentToken)
     }
 
-    private fun packageFile(): InstalledExpansion {
+    private fun packageFile(version: String = "1.0.0"): InstalledExpansion {
         val source = File(root, "source").apply { mkdirs() }
         val modRoot = File(root, "mod-source").apply { mkdirs() }
         File(modRoot, "mod-info.txt").writeText("[mod]\ntitle: Transaction fixture\n")
@@ -358,7 +530,7 @@ class ExpansionContentControllerTest {
             [theme]
             id="expansion-theme"
             name="Expansion theme"
-            version="1.0.0"
+            version="$version"
             [personalization]
             platformPackId="$packId"
             [personalization.slots."room.player.frame".variants.gold]
@@ -366,7 +538,7 @@ class ExpansionContentControllerTest {
         """.trimIndent())
         val spec = validateThemeToml(File(theme, "theme.toml").readText()).first!!
         val catalog = personalizedThemeCatalog(theme, spec.personalization)!!
-        File(source, "version.txt").writeText("1.0.0\n")
+        File(source, "version.txt").writeText("$version\n")
         File(source, "expansion.toml").writeText("""
             schema_version=1
             game_app_id="$gameId"
@@ -380,7 +552,7 @@ class ExpansionContentControllerTest {
             [theme]
             path="theme"
             pack_id="$packId"
-            version="1.0.0"
+            version="$version"
             catalog_hash="${catalog.catalogHash}"
         """.trimIndent())
         val archive = File(root, "package.zip")

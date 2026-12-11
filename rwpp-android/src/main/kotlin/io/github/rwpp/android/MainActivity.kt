@@ -39,6 +39,7 @@ import androidx.lifecycle.lifecycleScope
 import com.corrodinggames.rts.appFramework.d
 import io.github.rwpp.App
 import io.github.rwpp.android.impl.GameEngine
+import io.github.rwpp.app.LauncherVisibility
 import io.github.rwpp.app.PermissionHelper
 import io.github.rwpp.appKoin
 import io.github.rwpp.config.ConfigIO
@@ -220,20 +221,20 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
-        io.github.rwpp.app.LauncherVisibility.setVisible(false)
+        LauncherVisibility.setVisible(false)
         super.onPause()
         LauncherMusic.pause()
         if(gameView != null) GameEngine.t()?.b(gameView)
     }
     override fun onResume() {
-        io.github.rwpp.app.LauncherVisibility.setVisible(true)
+        LauncherVisibility.setVisible(true)
         super.onResume()
         LauncherMusic.resume()
         if(gameView != null) activityResume()
     }
 
     override fun onStop() {
-        io.github.rwpp.app.LauncherVisibility.setVisible(false)
+        LauncherVisibility.setVisible(false)
         super.onStop()
         configIO.saveAllConfig()
         if(gameView != null) GameEngine.t()?.b(gameView)
@@ -241,6 +242,25 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         var gameView: com.corrodinggames.rts.appFramework.ab? = null
+        private var contentProfileReloading = false
+        private var contentProfileResumePending = false
+
+        // 这些方法与 runActivityResume 均在 Android Main 线程调用。
+        internal fun beginContentProfileReload() {
+            contentProfileReloading = true
+        }
+
+        internal fun finishContentProfileReload() {
+            contentProfileReloading = false
+            // 内容配置重载通过 i.f() 停止原生游戏线程。启动器页面切换不保证触发
+            // Activity 恢复，因此菜单场景重建后需要为可见启动器主动恢复原生循环，
+            // 同时保留重载期间发生 Activity 生命周期切换时的延迟恢复逻辑。
+            val resume = LauncherVisibility.visible.value &&
+                (contentProfileResumePending ||
+                    (!KeepConnectedReload.active && !KeepConnectedReload.shouldRefreshMenuAfterAbort))
+            contentProfileResumePending = false
+            if (resume) activityResume()
+        }
 
         fun activityResume() {
             uiHandler.post { runActivityResume(forceWhileReloading = false) }
@@ -252,6 +272,10 @@ class MainActivity : ComponentActivity() {
          */
         fun runActivityResume(forceWhileReloading: Boolean = false) {
             if (io.github.rwpp.game.GameStartSafety.requiresRestart) return
+            if (contentProfileReloading) {
+                contentProfileResumePending = true
+                return
+            }
             if (!forceWhileReloading &&
                 (KeepConnectedReload.active || KeepConnectedReload.shouldRefreshMenuAfterAbort)
             ) {
