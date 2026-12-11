@@ -67,6 +67,7 @@ import io.github.rwpp.app.LauncherVisibility
 import io.github.rwpp.app.whileVisible
 import io.github.rwpp.net.sync.SyncPeerPhase
 import io.github.rwpp.net.sync.SyncPeerSnapshot
+import io.github.rwpp.net.sync.ModTransferStage
 import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
@@ -3379,14 +3380,21 @@ private fun ModSyncHostStatusBar(
     val hasUnsyncedPeers = ModSyncController.hostPeerSnapshots.any { it.phase != SyncPeerPhase.SYNCED }
 
     val (text, color) = when (state) {
-        is ModSyncController.HostSyncState.Preparing -> readI18n(
-            "modSync.statusUploading",
-            I18nType.RWPP,
-            state.doneCount.toString(),
-            state.totalCount.toString(),
-            SizeUtils.byteToMB(state.uploadedBytes).toString(),
-            SizeUtils.byteToMB(state.totalBytes).toString(),
-        ) to MaterialTheme.colorScheme.primary
+        is ModSyncController.HostSyncState.Preparing -> {
+            val key = when (state.transferStage) {
+                ModTransferStage.UPLOADING_RAINYUN -> "modSync.statusUploadingRainyun"
+                ModTransferStage.SYNCING_R2 -> "modSync.statusSyncingR2"
+                else -> "modSync.statusUploading"
+            }
+            readI18n(
+                key,
+                I18nType.RWPP,
+                state.doneCount.toString(),
+                state.totalCount.toString(),
+                SizeUtils.byteToMB(state.uploadedBytes).toString(),
+                SizeUtils.byteToMB(state.totalBytes).toString(),
+            ) to MaterialTheme.colorScheme.primary
+        }
 
         ModSyncController.HostSyncState.Ready ->
             readI18n("modSync.statusReady", I18nType.RWPP) to Color(0xFF4CAF50)
@@ -3447,11 +3455,17 @@ private fun RoomSelfSyncBar(compact: Boolean, modifier: Modifier = Modifier) {
     val isDownloading = phase == SyncPeerPhase.DOWNLOADING
     val isApplying = phase == SyncPeerPhase.APPLYING
     val applyProgress = if (isApplying) parseEngineLoadProgress(loadingMessage) else null
-    val phaseLabel = when (phase) {
-        SyncPeerPhase.WAITING_HOST -> readI18n("modSync.phaseWaitingHost", I18nType.RWPP)
-        SyncPeerPhase.DOWNLOADING -> readI18n("modSync.phaseDownloading", I18nType.RWPP)
-        SyncPeerPhase.APPLYING -> applyingPhaseLabel(applyProgress?.detail)
-        SyncPeerPhase.SYNCED -> readI18n("modSync.phaseSynced", I18nType.RWPP)
+    val phaseLabel = when {
+        isDownloading && ModSyncController.inRoomTransferStage == ModTransferStage.FALLING_BACK_TO_RAINYUN ->
+            readI18n("modSync.phaseFallbackRainyun", I18nType.RWPP)
+        isDownloading && ModSyncController.inRoomTransferStage == ModTransferStage.DOWNLOADING_RAINYUN ->
+            readI18n("modSync.phaseDownloadingRainyun", I18nType.RWPP)
+        isDownloading && ModSyncController.inRoomTransferStage == ModTransferStage.DOWNLOADING_R2 ->
+            readI18n("modSync.phaseDownloadingR2", I18nType.RWPP)
+        phase == SyncPeerPhase.WAITING_HOST -> readI18n("modSync.phaseWaitingHost", I18nType.RWPP)
+        phase == SyncPeerPhase.DOWNLOADING -> readI18n("modSync.phaseDownloading", I18nType.RWPP)
+        phase == SyncPeerPhase.APPLYING -> applyingPhaseLabel(applyProgress?.detail)
+        phase == SyncPeerPhase.SYNCED -> readI18n("modSync.phaseSynced", I18nType.RWPP)
         else -> readI18n("modSync.phaseJoining", I18nType.RWPP)
     }
 

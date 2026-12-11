@@ -11,10 +11,15 @@ import kotlinx.coroutines.InternalCoroutinesApi
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
  * 请求与正文消费共用取消句柄，离开 [block] 时关闭响应并释放句柄。
@@ -45,4 +50,28 @@ internal suspend inline fun <T> OkHttpClient.useCancellable(
     } finally {
         cancelHandle.dispose()
     }
+}
+
+/** Consume the response in the callback so the caller's deadline also bounds DNS and body reads. */
+internal suspend fun <T> OkHttpClient.useCancellableAsync(
+    request: Request,
+    block: (Response) -> T,
+): T = suspendCancellableCoroutine { continuation ->
+    val call = newCall(request)
+    continuation.invokeOnCancellation { call.cancel() }
+    call.enqueue(object : Callback {
+        override fun onFailure(call: Call, e: IOException) {
+            continuation.resumeWithException(e)
+        }
+
+        override fun onResponse(call: Call, response: Response) {
+            val result = runCatching {
+                response.use {
+                    if (!continuation.isActive) return
+                    block(it)
+                }
+            }
+            result.fold(continuation::resume, continuation::resumeWithException)
+        }
+    })
 }

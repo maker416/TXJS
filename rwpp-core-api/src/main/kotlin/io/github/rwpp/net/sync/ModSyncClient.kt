@@ -9,6 +9,7 @@ package io.github.rwpp.net.sync
 
 import io.github.rwpp.logger
 import io.github.rwpp.net.useCancellable
+import io.github.rwpp.net.useCancellableAsync
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.decodeFromString
@@ -40,6 +41,9 @@ private const val SECRET_HEADER = "X-Secret"
 private const val PEER_SECRET_HEADER = "X-Peer-Secret"
 private const val CURRENT_MOD_NAME_MAX_BYTES = 256
 private const val BUFFER_SIZE = 64 * 1024
+private const val JOIN_MANIFEST_TIMEOUT_MS = 2_000L
+private const val R2_SYNC_POLL_MS = 2_000L
+private const val R2_SYNC_TIMEOUT_MS = 10 * 60 * 1_000L
 
 private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 private val OCTET_STREAM_MEDIA_TYPE = "application/octet-stream".toMediaType()
@@ -54,6 +58,20 @@ class ModSyncException(message: String, val statusCode: Int?, val retryAfterSeco
 
 private class InvalidBlob(message: String) : IOException(message)
 private class R2UploadHttpFailure(val statusCode: Int) : IOException("R2 upload HTTP $statusCode")
+
+private class UploadByteCounter(private val maximum: Long) {
+    var value: Long = 0
+        private set
+
+    fun reset() {
+        value = 0
+    }
+
+    fun add(bytes: Long) {
+        if (bytes <= 0) return
+        value = if (maximum >= 0) value + minOf(bytes, maximum - value) else value + bytes
+    }
+}
 
 /**
  * 模组同步服务器（Go 端 relaymod）的 HTTP 客户端。
@@ -166,7 +184,7 @@ class ModSyncClient(
                     else json.decodeFromString<ModSyncCapabilities>(response.body?.string().orEmpty())
                 }
                 if (caps == null || caps.protocolVersion < 2 || !caps.uploadAuthRequired ||
-                    !caps.uploadEnabled || !caps.r2DirectUpload) continue
+                    !caps.uploadEnabled || !(caps.r2DirectUpload || caps.rainyunDirectUpload)) continue
                 if (origin.isHttps || origin.isLoopback()) return base
                 needsHttps = true
             } catch (e: CancellationException) { throw e }
@@ -247,17 +265,48 @@ class ModSyncClient(
         bytes: ByteArray,
         onProgress: (Float) -> Unit = {},
     ) {
-        uploadBody(key, sha256, secret, progressRequestBody(bytes, onProgress))
+        uploadFileWithStages(key, sha256, secret, bytes, onProgress) {}
+    }
+
+    suspend fun uploadFileWithStages(
+        key: String,
+        sha256: String,
+        secret: String,
+        bytes: ByteArray,
+        onProgress: (Float) -> Unit = {},
+        onStage: (ModTransferStage) -> Unit = {},
+    ) {
+        val uploadedBytes = UploadByteCounter(bytes.size.toLong())
+        uploadBody(key, sha256, secret, progressRequestBody(bytes, onProgress, uploadedBytes), uploadedBytes, onStage)
     }
 
     /** Upload an immutable snapshot; retries reopen the file instead of retaining it in memory. */
-    suspend fun uploadFile(key: String, sha256: String, secret: String, file: File, onProgress: (Float) -> Unit = {}) {
+    suspend fun uploadFile(
+        key: String,
+        sha256: String,
+        secret: String,
+        file: File,
+        onProgress: (Float) -> Unit = {},
+    ) {
+        uploadFileWithStages(key, sha256, secret, file, onProgress) {}
+    }
+
+    suspend fun uploadFileWithStages(
+        key: String,
+        sha256: String,
+        secret: String,
+        file: File,
+        onProgress: (Float) -> Unit = {},
+        onStage: (ModTransferStage) -> Unit = {},
+    ) {
         val size = file.length()
+        val uploadedBytes = UploadByteCounter(size)
         val context = currentCoroutineContext()
         val body = object : RequestBody() {
             override fun contentType() = OCTET_STREAM_MEDIA_TYPE
             override fun contentLength() = size
             override fun writeTo(sink: BufferedSink) {
+                uploadedBytes.reset()
                 val buffer = ByteArray(BUFFER_SIZE)
                 var sent = 0L
                 file.inputStream().use { input ->
@@ -267,6 +316,7 @@ class ModSyncClient(
                         if (count < 0) break
                         sink.write(buffer, 0, count)
                         sent += count
+                        uploadedBytes.add(count.toLong())
                         if (sent > size) throw IOException("Upload snapshot changed")
                         onProgress(if (size == 0L) 1f else sent.toFloat() / size)
                     }
@@ -275,15 +325,23 @@ class ModSyncClient(
                 onProgress(1f)
             }
         }
-        uploadBody(key, sha256, secret, body)
+        uploadBody(key, sha256, secret, body, uploadedBytes, onStage)
     }
 
-    private suspend fun uploadBody(key: String, sha256: String, secret: String, body: RequestBody) = withContext(Dispatchers.IO) {
+    private suspend fun uploadBody(
+        key: String,
+        sha256: String,
+        secret: String,
+        body: RequestBody,
+        uploadedBytes: UploadByteCounter,
+        onStage: (ModTransferStage) -> Unit,
+    ) = withContext(Dispatchers.IO) {
         require(sha256.matches(Regex("[0-9a-fA-F]{64}"))) { "Invalid mod SHA-256" }
         prepareHostUpload()
         val origin = selectedHost().toHttpUrl()
         val path = "$API_PREFIX/files/$sha256"
         val query = "?key=${enc(key)}"
+        val contentLength = body.contentLength()
 
         for (ticketAttempt in 0..1) {
             val ticket = retryTransfer {
@@ -292,18 +350,29 @@ class ModSyncClient(
                     post(EMPTY_BODY)
                 }) { json.decodeFromString<ModUploadTicket>(it.body?.string().orEmpty()) }
             }
-            if (ticket.alreadyPresent) return@withContext
-            if (ticket.uploadId.isBlank()) throw ModSyncException("Invalid R2 upload ticket", null)
-            val uploadUrl = storageUrl(origin, ticket.url, upload = true)
-            val request = Request.Builder().url(uploadUrl).put(body)
-            val headers = ticket.headers.entries.associate { it.key.lowercase() to it.value }
-            if (headers.size != ticket.headers.size ||
-                headers.keys.any { it !in setOf("if-none-match", "content-length") } ||
-                headers["if-none-match"] != "*" || headers["content-length"] != body.contentLength().toString()) {
-                throw ModSyncException("Invalid R2 upload headers", null)
+            if (ticket.alreadyPresent) {
+                if (ticket.provider.equals("rainyun", ignoreCase = true) &&
+                    ticket.r2SyncStatus.lowercase() != "synced") {
+                    if (ticket.r2SyncStatus.equals("failed", ignoreCase = true)) {
+                        throw ModSyncException("Rainyun R2 sync failed", 502)
+                    }
+                    onStage(ModTransferStage.SYNCING_R2)
+                    awaitR2Sync(key, sha256, secret, body.contentLength())
+                }
+                return@withContext
             }
-            // OkHttp writes the exact Content-Length supplied by the immutable RequestBody.
-            val put = request.header("If-None-Match", "*").build()
+            if (ticket.uploadId.isBlank()) throw ModSyncException("Invalid mod upload ticket", null)
+            val provider = ticket.provider.lowercase()
+            if (provider !in setOf("r2", "rainyun")) throw ModSyncException("Unsupported mod upload provider", null)
+            val uploadUrl = uploadStorageUrl(origin, ticket.url, provider, ticket.endpointHost)
+            validateUploadHeaders(ticket, provider, contentLength)
+            val request = Request.Builder().url(uploadUrl).put(body)
+            ticket.headers.forEach { (name, value) ->
+                if (!name.equals("content-length", ignoreCase = true)) request.header(name, value)
+            }
+            val put = request.build()
+            onStage(if (provider == "rainyun") ModTransferStage.UPLOADING_RAINYUN else ModTransferStage.UPLOADING_R2)
+            val uploadStartedAt = System.currentTimeMillis()
             try {
                 retryTransfer {
                     if (!isHostSessionCurrent()) throw ModSyncException("account_session_changed", 401)
@@ -312,19 +381,125 @@ class ModSyncClient(
                             throw R2UploadHttpFailure(response.code)
                     }
                 }
-            } catch (expired: R2UploadHttpFailure) {
-                if (expired.statusCode == 403 && ticketAttempt == 0) continue
+            } catch (cancelled: CancellationException) {
+                reportUploadFailure(
+                    key, sha256, secret, ticket, provider, uploadedBytes.value, null,
+                    System.currentTimeMillis() - uploadStartedAt, outcome = "interrupted",
+                )
+                throw cancelled
+            } catch (uploadError: IOException) {
+                val statusCode = (uploadError as? R2UploadHttpFailure)?.statusCode
+                    ?: (uploadError as? ModSyncException)?.statusCode
+                if (statusCode == 403 && ticketAttempt == 0) continue
+                reportUploadFailure(
+                    key, sha256, secret, ticket, provider, uploadedBytes.value, statusCode,
+                    System.currentTimeMillis() - uploadStartedAt,
+                )
                 // R2 access errors are separate from relay account authentication.
-                throw ModSyncException(expired.message.orEmpty(), null)
+                if (uploadError is R2UploadHttpFailure) {
+                    throw ModSyncException("${provider.replaceFirstChar { it.uppercase() }} upload HTTP ${uploadError.statusCode}", null)
+                }
+                throw uploadError
             }
             // Keep retrying the receipt for the same uploaded object if the Worker or relay disconnects.
-            retryTransfer {
+            val completion = retryTransfer {
                 hostRequest("$path/complete$query", {
                     header(SECRET_HEADER, secret)
-                    post(json.encodeToString(ModUploadCompletion(ticket.uploadId)).toRequestBody(JSON_MEDIA_TYPE))
-                }, transport = verificationHttp) { }
+                    post(json.encodeToString(ModUploadCompletion(ticket.uploadId, provider)).toRequestBody(JSON_MEDIA_TYPE))
+                }, transport = verificationHttp) { response ->
+                    json.decodeFromString<ModUploadCompletionResponse>(response.body?.string().orEmpty().ifBlank { "{}" })
+                }
+            }
+            if (provider == "rainyun") {
+                val initialStatus = completion.r2SyncStatus.lowercase()
+                if (initialStatus !in setOf("pending", "syncing", "synced", "failed")) {
+                    throw ModSyncException("Invalid Rainyun R2 sync status", null)
+                }
+                if (initialStatus == "failed") throw ModSyncException("Rainyun R2 sync failed", 502)
+                if (initialStatus == "pending" || initialStatus == "syncing") {
+                    onStage(ModTransferStage.SYNCING_R2)
+                    awaitR2Sync(key, sha256, secret, body.contentLength())
+                }
             }
             return@withContext
+        }
+    }
+
+    private fun validateUploadHeaders(ticket: ModUploadTicket, provider: String, contentLength: Long) {
+        val headers = ticket.headers.entries.associate { it.key.lowercase() to it.value }
+        if (headers.size != ticket.headers.size ||
+            headers.keys.any { it.any(Char::isWhitespace) } ||
+            headers.values.any { '\r' in it || '\n' in it }) {
+            throw ModSyncException("Invalid mod upload headers", null)
+        }
+        val declaredLength = headers["content-length"]
+        if (declaredLength != null && declaredLength != contentLength.toString()) {
+            throw ModSyncException("Invalid mod upload content length", null)
+        }
+        if (provider == "r2" &&
+            (headers.keys.any { it !in setOf("if-none-match", "content-length") } ||
+                headers["if-none-match"] != "*" || declaredLength != contentLength.toString())) {
+            throw ModSyncException("Invalid R2 upload headers", null)
+        }
+        if (headers.keys.any { it in setOf("connection", "transfer-encoding", "cookie", "proxy-authorization") }) {
+            throw ModSyncException("Invalid mod upload headers", null)
+        }
+    }
+
+    private suspend fun awaitR2Sync(key: String, sha256: String, secret: String, expectedSize: Long) {
+        val deadline = System.currentTimeMillis() + R2_SYNC_TIMEOUT_MS
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            if (System.currentTimeMillis() >= deadline) throw ModSyncException("Rainyun R2 sync timed out", 504)
+            delay(R2_SYNC_POLL_MS)
+            val status = retryTransfer {
+                hostRequest("$API_PREFIX/files/$sha256/sync-status?key=${enc(key)}", {
+                    header(SECRET_HEADER, secret)
+                    get()
+                }) { response -> json.decodeFromString<ModSyncFileStatus>(response.body?.string().orEmpty()) }
+            }
+            if (status.sha256.isNotBlank() && !status.sha256.equals(sha256, ignoreCase = true)) {
+                throw ModSyncException("Rainyun sync status hash does not match the uploaded mod", null)
+            }
+            if (status.size != expectedSize) {
+                throw ModSyncException("Rainyun sync status size does not match the uploaded mod", null)
+            }
+            when (status.status.lowercase()) {
+                "synced" -> return
+                "pending", "syncing" -> Unit
+                "failed" -> throw ModSyncException(status.error.ifBlank { "Rainyun R2 sync failed" }, 502)
+                else -> throw ModSyncException("Invalid Rainyun R2 sync status", null)
+            }
+        }
+    }
+
+    private suspend fun reportUploadFailure(
+        key: String,
+        sha256: String,
+        secret: String,
+        ticket: ModUploadTicket,
+        provider: String,
+        bytes: Long,
+        statusCode: Int?,
+        durationMs: Long,
+        outcome: String = "failed",
+    ) {
+        withContext(NonCancellable) {
+            try {
+                withTimeoutOrNull(3_000L) {
+                    hostRequest("$API_PREFIX/files/$sha256/upload-report?key=${enc(key)}", {
+                        header(SECRET_HEADER, secret)
+                        post(json.encodeToString(
+                            ModUploadFailureReport(
+                                ticket.uploadId, provider, outcome, bytes, statusCode,
+                                durationMs.coerceAtLeast(0L),
+                            )
+                        ).toRequestBody(JSON_MEDIA_TYPE))
+                    }) { }
+                }
+            } catch (error: Exception) {
+                logger.warn("Mod upload failure report failed: ${error.message}")
+            }
         }
     }
 
@@ -348,6 +523,28 @@ class ModSyncClient(
     }
 
     private fun HttpUrl.isLoopback() = host in setOf("127.0.0.1", "::1", "localhost")
+
+    private fun uploadStorageUrl(origin: HttpUrl, raw: String, provider: String, endpointHost: String): HttpUrl {
+        val url = raw.toHttpUrlOrNull()
+        val localTest = origin.isLoopback() && url?.isLoopback() == true
+        if (url == null || url.username.isNotEmpty() || url.password.isNotEmpty() || url.fragment != null ||
+            !url.isHttps && !localTest || url.port != 443 && !localTest) {
+            throw ModSyncException("Invalid mod storage URL", null)
+        }
+        when (provider) {
+            "r2" -> if (!localTest && !url.host.endsWith(".r2.cloudflarestorage.com")) {
+                throw ModSyncException("Invalid R2 upload URL", null)
+            }
+            "rainyun" -> {
+                val expectedHost = endpointHost.trim().lowercase()
+                if (expectedHost.isBlank() || url.host.lowercase() != expectedHost) {
+                    throw ModSyncException("Rainyun upload host does not match ticket", null)
+                }
+            }
+            else -> throw ModSyncException("Unsupported mod storage provider", null)
+        }
+        return url
+    }
 
     private fun storageUrl(origin: HttpUrl, raw: String, upload: Boolean): HttpUrl {
         val url = if (upload) raw.toHttpUrlOrNull() else origin.resolve(raw)
@@ -379,11 +576,37 @@ class ModSyncClient(
     /** 发现房主选定的节点，后续清单、Presence 和文件都从该节点读取。 */
     suspend fun locateManifest(key: String): LocatedManifest? = try {
         withFailover("$API_PREFIX/rooms/${enc(key)}", { get() }, searchMirrors = true) { response, base ->
-            val manifest = json.decodeFromString<RoomManifestResponse>(response.body?.string().orEmpty())
+            val manifest = try {
+                json.decodeFromString<RoomManifestResponse>(response.body?.string().orEmpty()).also { manifest ->
+                    manifest.mods.forEach { it.toNetwork() }
+                }
+            } catch (error: IllegalArgumentException) {
+                throw IOException("Invalid mod sync manifest", error)
+            }
             LocatedManifest(manifest, ModSyncClient(listOf(base), client))
         }
     } catch (e: ModSyncException) {
         if (e.statusCode == 404) null else throw e
+    }
+
+    /** Ordinary entry treats relay discovery as optional, with one deadline across keys and mirrors. */
+    suspend fun locateManifestForJoin(
+        keys: List<String>,
+        timeoutMillis: Long = JOIN_MANIFEST_TIMEOUT_MS,
+    ): Pair<LocatedManifest, String>? {
+        if (keys.isEmpty()) return null
+        return withTimeoutOrNull(timeoutMillis) {
+            for (key in keys) {
+                try {
+                    val found = locateManifest(key)
+                    if (found != null) return@withTimeoutOrNull found to key
+                } catch (error: IOException) {
+                    currentCoroutineContext().ensureActive()
+                    logger.debug("Skipping unavailable mod sync manifest for join (HTTP {}).", (error as? ModSyncException)?.statusCode)
+                }
+            }
+            null
+        }
     }
 
     /**
@@ -495,12 +718,30 @@ class ModSyncClient(
         expectedSize: Long,
         target: File,
         onProgress: (Float) -> Unit = {},
+    ): File = downloadFileToWithStages(sha256, expectedSize, target, null, onProgress)
+
+    suspend fun downloadFileToWithStages(
+        sha256: String,
+        expectedSize: Long,
+        target: File,
+        roomKey: String?,
+        onProgress: (Float) -> Unit = {},
+        onStage: (ModTransferStage) -> Unit = {},
     ): File = withContext(Dispatchers.IO) {
         require(expectedSize >= 0 && sha256.matches(Regex("[0-9a-fA-F]{64}")))
         require(!target.exists() || target.length() == 0L) { "Download requires a fresh staging file" }
         val context = currentCoroutineContext()
+        var sources: DownloadSources? = null
+        var preferredProvider = "r2"
+        var fallbackUsed = false
+        val providerBytes = mutableMapOf<String, Long>()
         var completed = false
+        var reportAttempted = false
+        val transferStartedAt = System.currentTimeMillis()
         try {
+            sources = roomKey?.let { lookupDownloadSources(sha256, it) }
+            preferredProvider = sources?.primary?.provider?.lowercase() ?: "r2"
+            onStage(if (preferredProvider == "rainyun") ModTransferStage.DOWNLOADING_RAINYUN else ModTransferStage.DOWNLOADING_R2)
             RandomAccessFile(target, "rw").use { output ->
                 var downloaded = 0L
                 var lastError: IOException? = null
@@ -508,12 +749,15 @@ class ModSyncClient(
                 val buffer = ByteArray(BUFFER_SIZE)
                 for (attempt in 0 until BLOB_DOWNLOAD_ATTEMPTS) {
                     context.ensureActive()
+                    var attemptedProvider = preferredProvider
+                    val activeSources = sources
                     try {
-                        executeBlob("$API_PREFIX/files/$sha256", {
+                        val customize: Request.Builder.() -> Unit = {
                             get()
                             header("Accept-Encoding", "identity")
                             if (downloaded > 0) header("Range", "bytes=$downloaded-")
-                        }) { response ->
+                        }
+                        val consume: (Response) -> Unit = { response ->
                             val endExclusive = when (response.code) {
                                 200 -> {
                                     output.setLength(0)
@@ -551,6 +795,10 @@ class ModSyncClient(
                                     try { output.write(buffer, 0, count) }
                                     catch (error: IOException) { throw InvalidBlob("Cannot write mod staging file: ${error.message}") }
                                     downloaded += count
+                                    if (activeSources != null) {
+                                        providerBytes[attemptedProvider] =
+                                            (providerBytes[attemptedProvider] ?: 0L) + count
+                                    }
                                     val now = System.currentTimeMillis()
                                     if (expectedSize > 0 && now - lastProgress >= PROGRESS_THROTTLE_MS) {
                                         lastProgress = now
@@ -559,6 +807,30 @@ class ModSyncClient(
                                 }
                             }
                             if (downloaded != endExclusive) throw IOException("Truncated blob response")
+                        }
+                        if (activeSources == null) {
+                            executeBlob("$API_PREFIX/files/$sha256", customize, consume)
+                        } else {
+                            attemptedProvider = executeDownloadSources(
+                                sources = activeSources,
+                                preferredProvider = preferredProvider,
+                                customize = customize,
+                                onProvider = { provider, isFallback ->
+                                    attemptedProvider = provider
+                                    if (provider == "rainyun") {
+                                        if (activeSources.primary.provider.equals("r2", ignoreCase = true)) fallbackUsed = true
+                                        preferredProvider = "rainyun"
+                                        onStage(
+                                            if (isFallback) ModTransferStage.FALLING_BACK_TO_RAINYUN
+                                            else ModTransferStage.DOWNLOADING_RAINYUN,
+                                        )
+                                    } else {
+                                        onStage(ModTransferStage.DOWNLOADING_R2)
+                                    }
+                                },
+                                onResponse = consume,
+                            )
+                            preferredProvider = attemptedProvider
                         }
                         if (downloaded != expectedSize) throw IOException("Incomplete blob: $downloaded/$expectedSize")
                         output.seek(0)
@@ -573,6 +845,19 @@ class ModSyncClient(
                         if (!actual.equals(sha256, ignoreCase = true)) throw InvalidBlob("Mod SHA-256 mismatch")
                         context.ensureActive()
                         onProgress(1f)
+                        if (activeSources != null) {
+                            reportAttempted = true
+                            reportDownloadTransfer(
+                                sources = activeSources,
+                                sha256 = sha256,
+                                provider = preferredProvider,
+                                fallbackFrom = if (fallbackUsed) activeSources.primary.provider.lowercase() else null,
+                                outcome = "success",
+                                bytes = expectedSize,
+                                providerBytes = providerBytes.toMap(),
+                                durationMs = System.currentTimeMillis() - transferStartedAt,
+                            )
+                        }
                         completed = true
                         return@withContext target
                     } catch (error: CancellationException) {
@@ -588,23 +873,190 @@ class ModSyncClient(
                         lastError = error
                     } catch (error: IOException) {
                         context.ensureActive()
+                        if (sources?.fallback != null && attemptedProvider == "r2") {
+                            preferredProvider = "rainyun"
+                            fallbackUsed = true
+                            onStage(ModTransferStage.FALLING_BACK_TO_RAINYUN)
+                        }
                         lastError = error
                     }
                 }
                 throw lastError ?: IOException("Mod download failed")
             }
+        } catch (error: CancellationException) {
+            val activeSources = sources
+            if (!reportAttempted && activeSources != null) {
+                reportAttempted = true
+                reportDownloadTransfer(
+                    activeSources, sha256, preferredProvider,
+                    if (fallbackUsed) activeSources.primary.provider.lowercase() else null,
+                    "interrupted", target.length(), providerBytes.toMap(), System.currentTimeMillis() - transferStartedAt,
+                )
+            }
+            throw error
+        } catch (error: Exception) {
+            val activeSources = sources
+            if (!reportAttempted && activeSources != null) {
+                reportAttempted = true
+                reportDownloadTransfer(
+                    activeSources, sha256, preferredProvider,
+                    if (fallbackUsed) activeSources.primary.provider.lowercase() else null,
+                    "failed", target.length(), providerBytes.toMap(), System.currentTimeMillis() - transferStartedAt,
+                )
+            }
+            throw error
         } finally {
             if (!completed) target.delete()
         }
     }
 
-    private fun progressRequestBody(bytes: ByteArray, onProgress: (Float) -> Unit): RequestBody =
+    private data class DownloadSources(
+        val base: HttpUrl,
+        val primary: ModDownloadSource,
+        val fallback: ModDownloadSource?,
+        val reportToken: String,
+    )
+
+    private suspend fun lookupDownloadSources(sha256: String, roomKey: String): DownloadSources? {
+        return try {
+            withFailover("$API_PREFIX/files/$sha256/download-sources?key=${enc(roomKey)}", { get() }) { response, base ->
+                val decoded = json.decodeFromString<ModDownloadSourcesResponse>(response.body?.string().orEmpty())
+                val primary = decoded.primary ?: throw InvalidBlob("Missing primary mod download source")
+                val primaryProvider = primary.provider.lowercase()
+                if (primaryProvider !in setOf("r2", "rainyun")) throw InvalidBlob("Invalid primary mod download provider")
+                val fallback = decoded.fallback?.also {
+                    if (primaryProvider == "r2" && it.provider.lowercase() != "rainyun") {
+                        throw InvalidBlob("Invalid fallback mod download provider")
+                    }
+                }
+                val origin = base.toHttpUrl()
+                val normalizedPrimary = primary.copy(url = downloadSourceUrl(origin, primary.url).toString())
+                val normalizedFallback = fallback?.takeIf { primaryProvider == "r2" }?.let { source ->
+                    source.copy(url = downloadSourceUrl(origin, source.url).toString())
+                }
+                DownloadSources(origin, normalizedPrimary, normalizedFallback, decoded.reportToken)
+            }
+        } catch (error: ModSyncException) {
+            if (error.statusCode == 404 || error.statusCode in 500..599) null else throw error
+        } catch (error: InvalidBlob) {
+            logger.warn("Mod download sources were invalid: ${error.message}; trying the legacy download route")
+            null
+        } catch (error: IOException) {
+            currentCoroutineContext().ensureActive()
+            logger.warn("Mod download source discovery failed: ${error.message}; trying the legacy download route")
+            null
+        }
+    }
+
+    private fun downloadSourceUrl(origin: HttpUrl, raw: String): HttpUrl {
+        val url = raw.toHttpUrlOrNull() ?: origin.resolve(raw)
+        val localTest = origin.isLoopback() && url?.isLoopback() == true
+        if (url == null || url.username.isNotEmpty() || url.password.isNotEmpty() || url.fragment != null ||
+            !url.isHttps && !localTest || url.port != 443 && !localTest) {
+            throw InvalidBlob("Invalid mod download source URL")
+        }
+        return url
+    }
+
+    private suspend fun executeDownloadSources(
+        sources: DownloadSources,
+        preferredProvider: String,
+        customize: Request.Builder.() -> Unit,
+        onProvider: (String, Boolean) -> Unit,
+        onResponse: (Response) -> Unit,
+    ): String = withContext(Dispatchers.IO) {
+        val primary = sources.primary
+        val fallback = sources.fallback
+        val candidates = when {
+            preferredProvider == primary.provider.lowercase() -> listOfNotNull(primary, fallback)
+            fallback?.provider?.equals(preferredProvider, ignoreCase = true) == true -> listOf(fallback)
+            else -> listOf(primary)
+        }
+        var lastError: IOException? = null
+        candidates.forEachIndexed { index, source ->
+            coroutineContext.ensureActive()
+            val isFallback = source.provider.lowercase() != primary.provider.lowercase()
+            onProvider(source.provider.lowercase(), isFallback)
+            val request = Request.Builder().url(source.url).apply(customize).build()
+            var succeeded = false
+            try {
+                storageHttp.useCancellable(request) { response ->
+                    when {
+                        response.isSuccessful -> { onResponse(response); succeeded = true }
+                        response.isRedirect -> { downloadRedirect(response, customize, onResponse); succeeded = true }
+                        response.code == 416 -> throw response.toModSyncException()
+                        response.code == 401 || response.code == 403 || response.code == 404 || response.code == 408 ||
+                            response.code == 429 || response.code in 500..599 -> {
+                            lastError = response.toModSyncException()
+                        }
+                        else -> throw response.toModSyncException()
+                    }
+                }
+                if (succeeded) return@withContext source.provider.lowercase()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: InvalidBlob) {
+                throw error
+            } catch (error: ModSyncException) {
+                if (error.statusCode == 416) throw error
+                if (error.statusCode == 401 || error.statusCode == 403 || error.statusCode == 404 || error.statusCode == 408 ||
+                    error.statusCode == 429 || error.statusCode in 500..599) {
+                    lastError = error
+                } else throw error
+            } catch (error: IOException) {
+                coroutineContext.ensureActive()
+                lastError = error
+            }
+        }
+        throw lastError ?: IOException("No mod download source succeeded")
+    }
+
+    private suspend fun reportDownloadTransfer(
+        sources: DownloadSources,
+        sha256: String,
+        provider: String,
+        fallbackFrom: String?,
+        outcome: String,
+        bytes: Long,
+        providerBytes: Map<String, Long>,
+        durationMs: Long,
+    ) {
+        if (sources.reportToken.isBlank()) return
+        val request = Request.Builder()
+            .url(sources.base.newBuilder().encodedPath("$API_PREFIX/files/$sha256/transfer-report").build())
+            .post(json.encodeToString(ModTransferReport(
+                sources.reportToken, provider, fallbackFrom, outcome, bytes, providerBytes,
+                durationMs.coerceAtLeast(0L),
+            ))
+                .toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        try {
+            withContext(NonCancellable) {
+                withTimeoutOrNull(3_000L) {
+                    storageHttp.useCancellable(request) { response ->
+                        if (!response.isSuccessful) logger.warn("Mod transfer report returned HTTP ${response.code}")
+                    }
+                }
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: IOException) {
+            logger.warn("Mod transfer report failed: ${error.message}")
+        }
+    }
+
+    private fun progressRequestBody(
+        bytes: ByteArray,
+        onProgress: (Float) -> Unit,
+        uploadedBytes: UploadByteCounter,
+    ): RequestBody =
         object : RequestBody() {
             override fun contentType(): MediaType = OCTET_STREAM_MEDIA_TYPE
 
             override fun contentLength(): Long = bytes.size.toLong()
 
             override fun writeTo(sink: BufferedSink) {
+                uploadedBytes.reset()
                 if (bytes.isEmpty()) {
                     onProgress(1f)
                     return
@@ -613,6 +1065,7 @@ class ModSyncClient(
                 while (offset < bytes.size) {
                     val count = minOf(BUFFER_SIZE, bytes.size - offset)
                     sink.write(bytes, offset, count)
+                    uploadedBytes.add(count.toLong())
                     sink.flush()
                     offset += count
                     onProgress(offset.toFloat() / bytes.size)
@@ -716,22 +1169,35 @@ class ModSyncClient(
         var notFound: ModSyncException? = null
         for (base in baseUrls) {
             coroutineContext.ensureActive()
+            val url = (base + path).toHttpUrlOrNull()
+            if (url == null) {
+                lastError = ModSyncException("Invalid mod sync server URL", null)
+                continue
+            }
             val request = Request.Builder()
-                .url(base + path)
+                .url(url)
                 .apply(customize)
                 .build()
             try {
-                client.useCancellable(request) { response ->
+                // A result wrapper keeps a successful nullable response distinct from trying another mirror.
+                val consume: (Response) -> Result<T>? = { response ->
                     when {
-                        response.isSuccessful -> return@withContext onSuccess(response, base)
-                        searchMirrors && response.code == 404 -> notFound = response.toModSyncException()
+                        response.isSuccessful -> Result.success(onSuccess(response, base))
+                        searchMirrors && response.code == 404 -> {
+                            notFound = response.toModSyncException()
+                            null
+                        }
                         response.code in 500..599 -> {
                             logger.warn("同步服务器 $base 返回 HTTP ${response.code}，尝试下一个地址")
                             lastError = response.toModSyncException()
+                            null
                         }
                         else -> throw response.toModSyncException()
                     }
                 }
+                val result = if (searchMirrors) client.useCancellableAsync(request, consume)
+                    else client.useCancellable(request, consume)
+                if (result != null) return@withContext result.getOrThrow()
             } catch (e: ModSyncException) {
                 throw e
             } catch (e: IOException) {

@@ -55,6 +55,7 @@ import io.github.rwpp.net.Net
 import io.github.rwpp.net.RoomDescription
 import io.github.rwpp.net.sync.ModSyncClient
 import io.github.rwpp.net.sync.ModSyncException
+import io.github.rwpp.net.sync.ModTransferStage
 import io.github.rwpp.net.sync.RoomManifestResponse
 import io.github.rwpp.net.sync.RoomRegisterRequest
 import io.github.rwpp.net.sync.SID_PREFIX
@@ -257,7 +258,13 @@ object ModSyncController {
 
     sealed interface HostSyncState {
         data object Off : HostSyncState
-        data class Preparing(val doneCount: Int, val totalCount: Int, val uploadedBytes: Long, val totalBytes: Long) : HostSyncState
+        data class Preparing(
+            val doneCount: Int,
+            val totalCount: Int,
+            val uploadedBytes: Long,
+            val totalBytes: Long,
+            val transferStage: ModTransferStage? = null,
+        ) : HostSyncState
         data object Ready : HostSyncState
         data class Error(val message: String) : HostSyncState
     }
@@ -405,14 +412,25 @@ object ModSyncController {
             prepared.forEach { payload ->
                 val descriptor = payload.descriptor
                 if (missing.remove(descriptor.normalizedSha256)) {
-                    client.uploadFile(key, descriptor.normalizedSha256, secret, payload.file) { progress ->
-                        publishHostState(
-                            HostSyncState.Preparing(
-                                doneCount, prepared.size,
-                                uploadedBytes + (descriptor.payloadSize * progress).toLong(), totalBytes,
+                    var currentUploadedBytes = uploadedBytes
+                    var currentTransferStage: ModTransferStage? = null
+                    client.uploadFileWithStages(
+                        key, descriptor.normalizedSha256, secret, payload.file,
+                        onProgress = { progress ->
+                            currentUploadedBytes = uploadedBytes + (descriptor.payloadSize * progress).toLong()
+                            publishHostState(
+                                HostSyncState.Preparing(
+                                    doneCount, prepared.size, currentUploadedBytes, totalBytes, currentTransferStage,
+                                )
                             )
-                        )
-                    }
+                        },
+                        onStage = { stage ->
+                            currentTransferStage = stage
+                            publishHostState(
+                                HostSyncState.Preparing(doneCount, prepared.size, currentUploadedBytes, totalBytes, stage)
+                            )
+                        },
+                    )
                 }
                 uploadedBytes += descriptor.payloadSize
                 doneCount++
@@ -901,21 +919,28 @@ object ModSyncController {
                     )
                     val staging = File.createTempFile("mod-download-", ".tmp", transferDirectory())
                     try {
-                        client.downloadFileTo(descriptor.normalizedSha256, descriptor.payloadSize, staging) { progress ->
-                            updateDownloadingProgress(descriptor, progress, missing.size, index + 1)
-                            val received = (descriptor.payloadSize * progress).toLong()
-                            reporter.report(
-                                SyncPeerUpsertRequest(
-                                    displayName = reporter.displayName,
-                                    phase = SyncPeerPhase.DOWNLOADING,
-                                    currentModName = descriptor.name,
-                                    currentBytes = received,
-                                    currentTotal = descriptor.payloadSize,
-                                    modIndex = index,
-                                    modCount = missing.size,
-                                ),
-                            )
-                        }
+                        client.downloadFileToWithStages(
+                            descriptor.normalizedSha256,
+                            descriptor.payloadSize,
+                            staging,
+                            ctx.roomKey,
+                            onProgress = { progress ->
+                                updateDownloadingProgress(descriptor, progress, missing.size, index + 1)
+                                val received = (descriptor.payloadSize * progress).toLong()
+                                reporter.report(
+                                    SyncPeerUpsertRequest(
+                                        displayName = reporter.displayName,
+                                        phase = SyncPeerPhase.DOWNLOADING,
+                                        currentModName = descriptor.name,
+                                        currentBytes = received,
+                                        currentTotal = descriptor.payloadSize,
+                                        modIndex = index,
+                                        modCount = missing.size,
+                                    ),
+                                )
+                            },
+                            onStage = ::updateInRoomTransferStage,
+                        )
                         cache.storeVerified(descriptor, staging)
                     } finally { staging.delete() }
                     logger.info("[MODSYNC] mod cached OK: ${descriptor.name}")
@@ -1413,6 +1438,9 @@ object ModSyncController {
     var inRoomSyncPhase by mutableStateOf<String?>(null)
         private set
 
+    var inRoomTransferStage by mutableStateOf<ModTransferStage?>(null)
+        private set
+
     /** 应用阶段取消：已退房，正在回落到原版单位（驱动「正在取消」进度框）。 */
     var cancellingReload by mutableStateOf(false)
         private set
@@ -1428,6 +1456,12 @@ object ModSyncController {
         withContext(Dispatchers.Main.immediate) { inRoomSyncPhase = phase }
     }
 
+    private fun updateInRoomTransferStage(stage: ModTransferStage) {
+        scope.launch(Dispatchers.Main.immediate) {
+            if (inRoomSyncPhase == SyncPeerPhase.DOWNLOADING) inRoomTransferStage = stage
+        }
+    }
+
     private fun setHostState(state: HostSyncState, client: ModSyncClient? = null) {
         val generation = hostGeneration.get()
         scope.launch(Dispatchers.Main.immediate) {
@@ -1437,6 +1471,7 @@ object ModSyncController {
 
     private suspend fun setDownloadingTitle(missing: List<NetworkModDescriptor>) {
         receivingEpoch.incrementAndGet()
+        withContext(Dispatchers.Main.immediate) { inRoomTransferStage = null }
         lastUiProgressAt = 0L
         lastSpeedSampleAt = 0L
         lastSpeedSampleBytes = 0L
@@ -1516,6 +1551,7 @@ object ModSyncController {
     }
 
     private fun resetReceivingStateOnMain() {
+        inRoomTransferStage = null
         UI.showNetworkDialog = false
         UI.receivingNetworkDialogTitle = ""
         UI.receivingModName = ""
