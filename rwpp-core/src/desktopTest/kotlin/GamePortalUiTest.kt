@@ -28,6 +28,7 @@ import io.github.rwpp.net.ConnectionFailure
 import io.github.rwpp.net.ConnectionFailureReason
 import io.github.rwpp.net.games.OnlineGame
 import io.github.rwpp.net.localized
+import io.github.rwpp.widget.loadingMessage
 import net.peanuuutz.tomlkt.Toml
 import java.io.File
 import javax.imageio.ImageIO
@@ -155,18 +156,32 @@ class GamePortalUiTest {
         onNodeWithTag("portal-content-accept").assertIsDisplayed()
     }
 
-    @Test fun syncStatusReportsDownloadRatioAndReloadStageThenDisappears() = runDesktopComposeUiTest(width = 412, height = 844) {
+    @Test fun syncStatusReportsDownloadRatioAndLiveUnitCount() = runDesktopComposeUiTest(width = 412, height = 844) {
         val status = mutableStateOf<PortalExpansionState?>(
             PortalExpansionState.Syncing(PortalExpansionProgress(PortalExpansionStage.DOWNLOADING, 50, 200)))
-        setContent { MaterialTheme { PortalExpansionStatus(status.value, onRetry = {}) } }
-        onNodeWithText("正在下载扩展包 · 25%").assertIsDisplayed()
-        runOnIdle {
-            status.value = PortalExpansionState.Syncing(PortalExpansionProgress(PortalExpansionStage.RELOADING))
+        val previousMessage = loadingMessage
+        try {
+            setContent { MaterialTheme { PortalExpansionStatus(status.value, onRetry = {}) } }
+            runOnIdle { loadingMessage = "Loading units - 999 (old mod)" }
+            onNodeWithText("正在下载扩展包 · 25%").assertIsDisplayed()
+            onNodeWithText("999", substring = true).assertDoesNotExist()
+            runOnIdle {
+                loadingMessage = ""
+                status.value = PortalExpansionState.Syncing(PortalExpansionProgress(PortalExpansionStage.RELOADING))
+            }
+            onNodeWithText("正在重载模组和美术资源…").assertIsDisplayed()
+            onNodeWithText("25%", substring = true).assertDoesNotExist()
+            runOnIdle { loadingMessage = "Loading units - 123 (current mod)" }
+            onNodeWithText("正在加载第 123 个单位…").assertIsDisplayed()
+            runOnIdle { loadingMessage = "Loading units - 240 (current mod)" }
+            onNodeWithText("正在加载第 240 个单位…").assertIsDisplayed()
+            runOnIdle { loadingMessage = "Loading mods - 4" }
+            onNodeWithText("正在重载模组和美术资源…").assertIsDisplayed()
+            runOnIdle { status.value = null }
+            onNodeWithTag("portal-expansion-sync").assertDoesNotExist()
+        } finally {
+            runOnIdle { loadingMessage = previousMessage }
         }
-        onNodeWithText("正在重载模组和美术资源…").assertIsDisplayed()
-        onNodeWithText("25%", substring = true).assertDoesNotExist()
-        runOnIdle { status.value = null }
-        onNodeWithTag("portal-expansion-sync").assertDoesNotExist()
     }
 
     @Test fun joinBarShowsTheNativeStageUntilRoomEntryFinishes() = runDesktopComposeUiTest(width = 412, height = 844) {

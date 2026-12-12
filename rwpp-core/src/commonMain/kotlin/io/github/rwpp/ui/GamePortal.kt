@@ -35,6 +35,7 @@ import io.github.rwpp.core.GameSessionController
 import io.github.rwpp.core.LoadingContext
 import io.github.rwpp.core.ModSyncController
 import io.github.rwpp.game.Game
+import io.github.rwpp.i18n.I18nType
 import io.github.rwpp.i18n.readI18n
 import io.github.rwpp.net.Net
 import io.github.rwpp.net.ConnectionFailure
@@ -47,6 +48,8 @@ import io.github.rwpp.theme.OnlineGameThemeController
 import io.github.rwpp.widget.AnimatedAlertDialog
 import io.github.rwpp.widget.UiCircularProgressIndicator
 import io.github.rwpp.widget.UiLinearProgressIndicator
+import io.github.rwpp.widget.loadingMessage
+import io.github.rwpp.widget.parseEngineLoadProgress
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -260,8 +263,10 @@ private fun GamePortalHomepage(
                 io.github.rwpp.game.GameStartSafety.requireCanReload()
                 val loaded = PortalExpansionSync.load(approved, controller::isInteractive, refresh) { progress ->
                     withContext(Dispatchers.Main.immediate) {
+                        val reloading = progress.stage == PortalExpansionStage.RELOADING
+                        if (reloading) loadingMessage = ""
                         expansion = PortalExpansionState.Syncing(progress)
-                        if (progress.stage == PortalExpansionStage.RELOADING) repeat(2) { withFrameNanos {} }
+                        if (reloading) repeat(2) { withFrameNanos {} }
                     }
                 }
                 handle = loaded
@@ -546,11 +551,18 @@ internal fun PortalExpansionStatus(state: PortalExpansionState?, joinDuringSync:
             val fraction = if (progress.stage == PortalExpansionStage.DOWNLOADING && progress.total > 0) {
                 (progress.bytes.toDouble() / progress.total).coerceIn(0.0, 1.0).toFloat()
             } else null
+            val unitCount = if (progress.stage == PortalExpansionStage.RELOADING) {
+                parseEngineLoadProgress(loadingMessage)?.takeIf { it.stage.equals("units", ignoreCase = true) }?.count
+            } else null
+            val statusLabel = when {
+                fraction != null -> "$label · ${(fraction * 100).toInt()}%"
+                unitCount != null -> readI18n("gamePortal.expansionSyncLoadingUnit", I18nType.RWPP, unitCount.toString())
+                else -> label
+            }
             Surface(Modifier.fillMaxWidth().testTag("portal-expansion-sync"), color = MaterialTheme.colorScheme.surface) {
                 Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (joinDuringSync) Text(readI18n("gamePortal.expansionSyncWait"), style = MaterialTheme.typography.labelMedium)
-                    Text(if (fraction == null) label else "$label · ${(fraction * 100).toInt()}%",
-                        style = MaterialTheme.typography.labelMedium)
+                    Text(statusLabel, style = MaterialTheme.typography.labelMedium)
                     val bar = Modifier.fillMaxWidth().height(3.dp)
                     if (fraction == null) UiLinearProgressIndicator(modifier = bar)
                     else LinearProgressIndicator(progress = { fraction }, modifier = bar)
