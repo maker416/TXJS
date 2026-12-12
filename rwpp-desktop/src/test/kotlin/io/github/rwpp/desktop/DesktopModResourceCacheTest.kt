@@ -6,6 +6,7 @@
  */
 package io.github.rwpp.desktop
 
+import com.corrodinggames.rts.game.units.custom.e.a as ResourceType
 import com.corrodinggames.rts.game.units.custom.l as UnitDefinition
 import com.corrodinggames.rts.gameFramework.a.i as EngineSound
 import com.corrodinggames.rts.gameFramework.m.e as EngineImage
@@ -16,6 +17,7 @@ import com.corrodinggames.rts.java.audio.Sound
 import io.github.rwpp.desktop.impl.DesktopModResourceCache
 import io.github.rwpp.game.mod.ModResourceCacheSweeper
 import io.github.rwpp.game.mod.ReferenceFieldScanner
+import io.github.rwpp.utils.Reflect
 import java.lang.reflect.Proxy
 import java.util.Collections
 import java.util.IdentityHashMap
@@ -27,6 +29,32 @@ class DesktopModResourceCacheTest {
         .apply { isAccessible = true }.get(null) as sun.misc.Unsafe
 
     private class Definition(@JvmField val body: EngineImage?, @JvmField val frames: Array<EngineImage?>)
+
+    @Test fun inactiveResourceLosesItsIconButKeepsItsIdentityAndSharedActiveImage() {
+        val types = requireNotNull(Reflect.reifiedGet<ResourceType, ArrayList<ResourceType>>(null, "A"))
+        val icon = EngineImage()
+        val constructor = ResourceType::class.java.getDeclaredConstructor().apply { isAccessible = true }
+        val active = constructor.newInstance().apply { a = true; y = icon }
+        val retired = constructor.newInstance().apply { a = false; y = icon }
+        val images = linkedMapOf("icons/shared.png" to icon)
+        val adapter = DesktopModResourceCache(definitions = { emptyList() }, placeholders = { emptyList() },
+            imageMap = { images }, soundMap = { linkedMapOf() })
+        types.add(active)
+        types.add(retired)
+        try {
+            assertNotNull(ModResourceCacheSweeper.sweep(adapter))
+            assertNull(retired.y)
+            assertTrue(retired in types)
+            assertSame(icon, active.y)
+            assertSame(icon, images.values.single())
+            active.a = false
+            assertEquals(1, ModResourceCacheSweeper.sweep(adapter)?.removedImageKeys)
+            assertNull(active.y)
+        } finally {
+            types.remove(retired)
+            types.remove(active)
+        }
+    }
 
     @Test fun engineStructureMatchesTheAdapterBinding() {
         assertTrue(DesktopModResourceCache.available, "game-lib 结构变化：适配器必须关闭清理而非误判")

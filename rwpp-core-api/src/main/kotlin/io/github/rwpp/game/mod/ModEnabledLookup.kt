@@ -18,25 +18,36 @@ import java.util.Locale
 fun resolveModEnabledByFileName(
     pathCandidates: Iterable<String>,
     enabledByFileName: Map<String, Boolean>,
-): Boolean {
-    val candidates = pathCandidates.filter { it.isNotBlank() }.toList()
-    val normalizedMap = enabledByFileName.mapKeys { normalizeModSelectionKey(it.key) }
-    // 同步状态表使用完整路径，避免不同目录的同名文件被同时启用。
-    for (rawPath in candidates) {
-        val pathKey = runCatching {
-            normalizeModSelectionKey(File(rawPath.replace('\\', '/')).absolutePath)
-        }.getOrNull() ?: continue
-        if (normalizedMap.containsKey(pathKey)) return normalizedMap.getValue(pathKey)
+): Boolean = ModSelectionIndex(enabledByFileName).enabled(pathCandidates)
+
+/** 一次扫描只规范化一次选择表，而不是为每个候选模组重新遍历全部路径。 */
+internal class ModSelectionIndex(selection: Map<String, Boolean>) {
+    private val entries = selection.mapKeys { normalizeModSelectionKey(it.key) }
+
+    /** 反向检查同样使用完整路径或显式文件名；不要对每个目标重新规范化整个单位池。 */
+    fun missingEnabled(paths: Iterable<String>): List<String> {
+        val present = mutableSetOf<String>()
+        for (raw in paths) {
+            val file = File(raw.replace('\\', '/'))
+            present += normalizeModSelectionKey(file.absolutePath)
+            present += file.name.lowercase(Locale.ROOT)
+        }
+        return entries.filter { (key, enabled) -> enabled && key !in present }.keys.toList()
     }
 
-    for (rawPath in candidates) {
-        if (rawPath.isBlank()) continue
-        val fileName = File(rawPath.replace('\\', '/')).name.lowercase(Locale.ROOT)
-        if (fileName.isNotEmpty() && normalizedMap.containsKey(fileName)) {
-            return normalizedMap.getValue(fileName)
+    fun enabled(paths: Iterable<String>): Boolean {
+        val candidates = paths.filter(String::isNotBlank)
+        for (raw in candidates) {
+            val path = runCatching { normalizeModSelectionKey(File(raw.replace('\\', '/')).absolutePath) }
+                .getOrNull() ?: continue
+            entries[path]?.let { return it }
         }
+        for (raw in candidates) {
+            val name = File(raw.replace('\\', '/')).name.lowercase(Locale.ROOT)
+            if (name.isNotEmpty()) entries[name]?.let { return it }
+        }
+        return false
     }
-    return false
 }
 
 private fun normalizeModSelectionKey(key: String): String {
@@ -54,21 +65,33 @@ private fun normalizeModSelectionKey(key: String): String {
  * 返回后、单位加载前读取这里的状态，从而能处理本次扫描才创建的模组对象。
  */
 object ModReloadSelection {
-    private val enabledByFileName = ThreadLocal<Map<String, Boolean>?>()
+    private class Scan(val selection: ModSelectionIndex?, val unload: Boolean)
+    private val current = ThreadLocal<Scan>()
+
+    /** 只在实际解析线程生效。包括 selection=null 的美术刷新和兼容入口，不修改用户的持久设置。 */
+    val controlled: Boolean get() = current.get() != null
+    val unloading: Boolean get() = current.get()?.unload == true
+
+    // 显式选择在解析并核验后才提交。禁止原版在第二次扫描期间把中间的全禁用状态写回。
+    val suppressSelectionSave: Boolean get() = ModLoadSafety.suppressSelectionSave ||
+        ContentProfiles.preserveSelection || current.get()?.selection != null || unloading
 
     fun activate(selection: Map<String, Boolean>) {
-        enabledByFileName.set(selection.toMap())
+        current.set(Scan(ModSelectionIndex(selection), false))
     }
 
-    fun deactivate() {
-        enabledByFileName.remove()
+    fun deactivate() = current.remove()
+
+    fun <T> during(selection: Map<String, Boolean>?, unload: Boolean = false, parse: () -> T): T {
+        check(!controlled) { "Nested native mod scan" }
+        current.set(Scan(selection?.let(::ModSelectionIndex), unload))
+        return try { parse() } finally { deactivate() }
     }
 
-    /**
-     * 未处于受控重载时返回 null；受控重载中未匹配的文件默认返回 false（禁用）。
-     */
-    fun resolve(pathCandidates: Iterable<String>): Boolean? {
-        val selection = enabledByFileName.get() ?: return ModLoadSafety.recoveryEnabled(pathCandidates)
-        return resolveModEnabledByFileName(pathCandidates, selection)
-    }
+    fun resolve(pathCandidates: Iterable<String>): Boolean? =
+        current.get()?.selection?.enabled(pathCandidates) ?: ModLoadSafety.recoveryEnabled(pathCandidates)
+
+    /** 中间原版阶段不切换全局内容档案，隔离规则和恢复选择在最终扫描时重新生效。 */
+    fun resolveForScan(candidates: List<String>): Boolean? =
+        if (unloading) false else ContentProfiles.resolve(candidates) ?: resolve(candidates)
 }

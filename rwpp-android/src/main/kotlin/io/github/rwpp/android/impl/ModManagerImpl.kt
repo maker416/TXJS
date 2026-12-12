@@ -7,31 +7,23 @@
 
 package io.github.rwpp.android.impl
 
+import com.corrodinggames.rts.game.units.custom.ag as UnitLoader
 import com.corrodinggames.rts.game.units.custom.l as UnitDefinition
 import com.corrodinggames.rts.gameFramework.e.a
 import io.github.rwpp.android.MainActivity
-import io.github.rwpp.android.impl.inject.CustomUnitLoadInject
-import io.github.rwpp.appKoin
-import io.github.rwpp.event.broadcastIn
-import io.github.rwpp.event.events.ReloadModEvent
-import io.github.rwpp.event.events.ReloadModFinishedEvent
+import io.github.rwpp.android.NetworkOnlyPump
 import io.github.rwpp.game.Game
 import io.github.rwpp.game.mod.KeepConnectedReload
 import io.github.rwpp.game.mod.Mod
 import io.github.rwpp.game.mod.ModLoadSafety
 import io.github.rwpp.game.mod.ModManager
-import io.github.rwpp.game.mod.ModReloadSelection
-import io.github.rwpp.game.mod.ProtectedRwmodCandidate
-import io.github.rwpp.game.mod.ContentProfile
-import io.github.rwpp.game.mod.ContentProfiles
 import io.github.rwpp.game.mod.ModSettingsSnapshot
-import io.github.rwpp.game.mod.ReloadAbortToVanilla
-import io.github.rwpp.io.calculateSize
+import io.github.rwpp.game.mod.ProtectedRwmodCandidate
+import io.github.rwpp.impl.BaseModManagerImpl
 import io.github.rwpp.internalModDir
-import io.github.rwpp.logger
-import io.github.rwpp.io.zipFolderToByte
+import io.github.rwpp.io.calculateSize
 import io.github.rwpp.io.zipFolderTo
-import io.github.rwpp.widget.clearProtectedModLoadHint
+import io.github.rwpp.io.zipFolderToByte
 import io.github.rwpp.widget.protectedModLoadHintNames
 import io.github.rwpp.widget.setProtectedModLoadHint
 import kotlinx.coroutines.Dispatchers
@@ -44,20 +36,13 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-@Single
-class ModManagerImpl : ModManager {
-    private val game: Game = get()
-    private val isReloadingMods = AtomicBoolean(false)
+@Single(binds = [ModManager::class])
+class ModManagerImpl : BaseModManagerImpl() {
+    override val game: Game = get()
 
     private companion object {
-        /** 等待游戏主循环开始执行已投递 action 的超时；主循环存活时一帧内即会开始。 */
         const val GAME_POST_START_TIMEOUT_MS = 5000L
     }
-
-    override suspend fun modReload(forceImmediate: Boolean, enabledByFileName: Map<String, Boolean>?) =
-        reloadLocal(forceImmediate, enabledByFileName, refreshGameArt = false)
-
-    override suspend fun reloadGameArt() = reloadLocal(false, null, refreshGameArt = true)
 
     override fun captureModSettings(): ModSettingsSnapshot = GameEngine.t().bN.let {
         ModSettingsSnapshot(it.modSettings, it.modSettingsVersion, it.lastModCount)
@@ -74,346 +59,96 @@ class ModManagerImpl : ModManager {
         }
     }
 
-    override suspend fun applyContentProfile(profile: ContentProfile, refreshGameArt: Boolean) {
-        val selection = withContext(Dispatchers.IO) {
-            when (profile) {
-                is ContentProfile.Normal -> profile.selection
-                is ContentProfile.Expansion -> profile.sources.associate { it.file.canonicalPath to true }
-            }
-        }
-        withContext(Dispatchers.Main.immediate) {
-            withContext(NonCancellable) {
-                withLocalReload { reloadContentProfile(profile, selection, refreshGameArt) }
-            }
-        }
-    }
-
-    private suspend fun reloadContentProfile(
-        profile: ContentProfile,
-        selection: Map<String, Boolean>?,
-        refreshGameArt: Boolean,
-    ) {
-        requireGameArtReloadSafe(refreshGameArt)
-        MainActivity.beginContentProfileReload()
-        try {
-            withContext(Dispatchers.IO) {
-                val switchingExpansion = profile is ContentProfile.Expansion || ContentProfiles.expansionActive
-                ContentProfiles.stage(profile)
-                ModLoadSafety.runSuspending("local-reload") {
-                    val t = withContext(Dispatchers.Main.immediate) {
-                        GameEngine.t().also { it.bW.d() }
-                    }
-                    t.bN.save()
-                    try {
-                        // The native scene teardown uses the Android GameView.
-                        withContext(Dispatchers.Main.immediate) {
-                            t.bo = true
-                            t.f()
-                        }
-                        refreshProtectedModLoadHint(selection)
-                        synchronized(t.ai) {
-                            val loadsMods = selection?.containsValue(true) == true ||
-                                profile is ContentProfile.Normal && (selection == null || t.bN.loadDisabledModData)
-                            val unloadFirst = switchingExpansion && loadsMods &&
-                                synchronized(UnitDefinition.c) { UnitDefinition.c.any { it is UnitDefinition && it.J != null } }
-                            if (unloadFirst) {
-                                // 引擎在解析后才替换旧单位模板。先用原版重载，让旧模组资源在加载目标前可回收。
-                                ContentProfiles.stage(ContentProfile.Normal(emptyMap()))
-                                try {
-                                    reloadWithoutDisabledMods(refreshGameArt)
-                                    AndroidModResourceCache.sweep()
-                                    System.gc()
-                                } finally {
-                                    ContentProfiles.stage(profile)
-                                }
-                            }
-                            if (profile is ContentProfile.Expansion) {
-                                reloadWithoutDisabledMods(refreshGameArt && !unloadFirst)
-                            } else {
-                                reloadContentResources(selection, refreshGameArt && !unloadFirst)
-                            }
-                        }
-                    } finally {
-                        withContext(Dispatchers.Main.immediate) { t.bo = false }
-                    }
-                    withContext(Dispatchers.Main.immediate) { t.q() }
-                }
-                AndroidModResourceCache.sweep()
-            }
-        } finally {
-            MainActivity.finishContentProfileReload()
-        }
-    }
-
-    private fun reloadWithoutDisabledMods(refreshGameArt: Boolean) {
-        CustomUnitLoadInject.withoutDisabledMods {
-            reloadContentResources(null, refreshGameArt)
-        }
-    }
-
-    private suspend fun reloadLocal(
-        forceImmediate: Boolean,
-        enabledByFileName: Map<String, Boolean>?,
-        refreshGameArt: Boolean,
-    ) = withLocalReload {
-        refreshProtectedModLoadHint(enabledByFileName)
-        val reload = {
-            runReloadCore(enabledByFileName, refreshGameArt)
-            AndroidModResourceCache.sweep()
-        }
-        if (forceImmediate) reload()
-        else runOnGameThread(reload)
-    }
-
-    private suspend fun refreshProtectedModLoadHint(enabledByFileName: Map<String, Boolean>?) {
+    override suspend fun showProtectedHint(selection: Map<String, Boolean>?) {
         val candidates = withContext(Dispatchers.Main.immediate) {
             getAllMods().map { mod ->
                 ProtectedRwmodCandidate(mod.path, mod.name, mod.isEnabled)
             }
         }
         val names = withContext(Dispatchers.IO) {
-            protectedModLoadHintNames(candidates, enabledByFileName)
+            protectedModLoadHintNames(candidates, selection)
         }
         withContext(Dispatchers.Main.immediate) {
             setProtectedModLoadHint(names)
         }
     }
 
-    private suspend fun withLocalReload(reload: suspend () -> Unit) {
-        io.github.rwpp.game.GameStartSafety.requireCanReload()
-        check(isReloadingMods.compareAndSet(false, true)) { "模组仍在重载，请等待完成" }
-        try {
-            game.invalidateModPlaytimeSnapshot()
-            ReloadModEvent().broadcastIn()
-            reload()
+    override suspend fun runLocal(request: Request) {
+        if (request.profile == null) {
+            onGameThread(request.forceImmediate) { loadOnEngineThread(request) }
+            if (request.mode == Mode.LOCAL) game.getAllMaps(true)
+            return
+        }
+        // 网游切换：View 清场和重建必须在 Main；重解析只在 IO 持有引擎锁时执行。
+        withContext(Dispatchers.Main.immediate + NonCancellable) {
+            requireArtSafe(request)
+            MainActivity.beginContentProfileReload()
+            try {
+                withContext(Dispatchers.IO) {
+                    ModLoadSafety.runSuspending(request.mode.stage) {
+                        val t = GameEngine.t()
+                        val plan = prepare(request)
+                        try {
+                            withContext(Dispatchers.Main.immediate) {
+                                t.bo = true
+                                t.f()
+                            }
+                            synchronized(t.ai) {
+                                if (request.refreshArt) refreshNativeArt()
+                                rebuildLocal(plan, request)
+                            }
+                        } finally {
+                            withContext(Dispatchers.Main.immediate) { t.bo = false }
+                        }
+                        withContext(Dispatchers.Main.immediate) { t.q() }
+                        sweep()
+                        finish(plan, request)
+                    }
+                }
+            } finally { MainActivity.finishContentProfileReload() }
             game.getAllMaps(true)
-        } finally {
-            game.invalidateModPlaytimeSnapshot()
-            try { ReloadModFinishedEvent().broadcastIn() } finally {
-                clearProtectedModLoadHint()
-                isReloadingMods.set(false)
-            }
         }
     }
 
-    /**
-     * 进房后模组同步专用：当前线程重建单位表，主循环只泵网络（见 [KeepConnectedReload]）。
-     * 不把 `bW.a()` 投进 `i.a(float,int)`，否则主循环被占满网络保活停摆。
-     */
-    override suspend fun modReloadKeepConnected(enabledByFileName: Map<String, Boolean>?) {
-        io.github.rwpp.game.GameStartSafety.requireCanReload()
-        if (!isReloadingMods.compareAndSet(false, true)) {
-            error("模组仍在重载，请等待完成")
-        }
-        try {
-            logger.info("[MODSYNC] modReloadKeepConnected start, broadcasting ReloadModEvent")
-            game.invalidateModPlaytimeSnapshot()
-            ReloadModEvent().broadcastIn()
-            refreshProtectedModLoadHint(enabledByFileName)
-            KeepConnectedReload.begin()
-            val watchdog = startNetWatchdog()
-            try {
-                var aborted = false
-                try {
-                    runKeepConnectedReloadCore(enabledByFileName)
-                } catch (e: ReloadAbortToVanilla) {
-                    logger.info("[MODSYNC] custom mod load aborted by cancel")
-                    aborted = true
-                }
-                runVanillaFallbackIfRequested(aborted)
-                AndroidModResourceCache.sweep()
-                if (!io.github.rwpp.game.GameStartSafety.requiresRestart) {
-                    game.refreshHandshakeChecksumCache()
-                }
-            } finally {
-                withContext(kotlinx.coroutines.NonCancellable) {
-                    try { finishKeepConnectedReload() } finally {
-                        watchdog.interrupt()
-                        watchdog.join(2_000L)
-                    }
-                }
-            }
-            logger.info("[MODSYNC] modReloadKeepConnected main work finished")
-        } finally {
-            game.invalidateModPlaytimeSnapshot()
-            try { ReloadModFinishedEvent().broadcastIn() } finally {
-                clearProtectedModLoadHint()
-                isReloadingMods.set(false)
-            }
-        }
-    }
-
-    override suspend fun modReloadKeepConnectedVanillaOnly() {
-        if (isReloadingMods.get() && KeepConnectedReload.active) {
-            logger.info("[MODSYNC] vanilla-only fallback delegated to in-flight keep-connected reload")
-            return
-        }
-        if (!isReloadingMods.compareAndSet(false, true)) {
-            error("模组仍在重载，请等待完成")
-        }
-        try {
-            game.invalidateModPlaytimeSnapshot()
-            KeepConnectedReload.begin()
-            val watchdog = startNetWatchdog()
-            try {
-                KeepConnectedReload.disarmAbortInject()
-                runVanillaFallbackIfRequested(aborted = true)
-                AndroidModResourceCache.sweep()
-                if (!io.github.rwpp.game.GameStartSafety.requiresRestart) {
-                    game.refreshHandshakeChecksumCache()
-                }
-            } finally {
-                withContext(kotlinx.coroutines.NonCancellable) {
-                    try { finishKeepConnectedReload() } finally {
-                        watchdog.interrupt()
-                        watchdog.join(2_000L)
-                    }
-                }
-            }
-        } finally {
-            game.invalidateModPlaytimeSnapshot()
-            clearProtectedModLoadHint()
-            isReloadingMods.set(false)
-        }
-    }
-
-    private fun allModsDisabledByFileName(): Map<String, Boolean> =
-        getAllMods().associate { File(it.path).name.lowercase() to false }
-
-    private fun runVanillaFallbackIfRequested(aborted: Boolean) {
-        if (!aborted && !KeepConnectedReload.abortToVanilla) return
-        KeepConnectedReload.disarmAbortInject()
-        if (io.github.rwpp.game.GameStartSafety.requiresRestart) {
-            logger.warn("[MODSYNC] skip vanilla fallback: memory exhausted")
-            return
-        }
-        logger.info("[MODSYNC] abort-to-vanilla: disabling all mods and reloading vanilla units")
-        getAllMods().forEach { it.isEnabled = false }
-        runKeepConnectedReloadCore(allModsDisabledByFileName())
-        KeepConnectedReload.markVanillaFallbackDone()
-    }
-
-    private suspend fun finishKeepConnectedReload() {
-        try {
-            if (!io.github.rwpp.game.GameStartSafety.requiresRestart && KeepConnectedReload.shouldRefreshMenuAfterAbort) {
-                logger.info("[MODSYNC] refresh menu after abort-to-vanilla, before releasing keep-connected gate")
-                game.refreshMenuAfterDisconnect()
-            }
-        } catch (e: Throwable) {
-            logger.warn("[MODSYNC] refresh menu after abort failed: ${e.message}")
-        }
-        KeepConnectedReload.end()
-    }
-
-    private fun startNetWatchdog(): Thread {
-        val thread = Thread({
-            while (KeepConnectedReload.active && !Thread.currentThread().isInterrupted) {
-                try {
-                    if (KeepConnectedReload.isWatchdogDue()) {
-                        io.github.rwpp.android.NetworkOnlyPump.duringReload(
-                            KeepConnectedReload.WATCHDOG_DELTA, watchdog = true
-                        )
-                    }
-                    Thread.sleep(KeepConnectedReload.WATCHDOG_SLEEP_MS)
-                } catch (_: InterruptedException) {
-                    break
-                } catch (e: Throwable) {
-                    logger.warn("[MODSYNC] net watchdog pump failed: ${e.message}")
-                }
-            }
-        }, "rwpp-modsync-net-watchdog")
-        thread.isDaemon = true
-        thread.start()
-        return thread
-    }
-
-    /**
-     * 保连接重载内核：保存并重建单位注册表，但不停止引擎线程、不重建菜单场景——
-     * 不调用 t.f()/t.q()，也不置 k.bo（网络 tick 读到 bo=true 会立即 queDisconnect；
-     * t.f() 停主循环会导致保活泵 ae.l() 停摆连接超时；t.q() 会清空玩家数组摧毁房间状态）。
-     */
-    private fun runKeepConnectedReloadCore(enabledByFileName: Map<String, Boolean>?) {
-        ModLoadSafety.run("room-reload") {
-            val t = GameEngine.t()
-            t.bW.d()
-            t.bN.save()
-            reloadUnitsWithSelection(enabledByFileName)
-        }
-    }
-
-    /**
-     * 重载内核：调用引擎扫描 mods 目录并重新加载。
-     * 默认应在游戏主线程执行；forceImmediate 时为绕过主循环在调用线程直接执行。
-     */
-    private fun requireGameArtReloadSafe(refreshGameArt: Boolean) {
-        if (refreshGameArt) {
-            check(!game.gameRoom.isConnecting && !game.gameRoom.isStartGame && !game.gameRoom.isStartingGame) { io.github.rwpp.i18n.readI18n("themes.gameArtSessionActive") }
-        }
-    }
-
-    private fun runReloadCore(enabledByFileName: Map<String, Boolean>?, refreshGameArt: Boolean) {
-        requireGameArtReloadSafe(refreshGameArt)
-        ModLoadSafety.run("local-reload") {
-            val t = GameEngine.t()
-            val preserveScene = refreshGameArt && game.isGameCouldContinue()
-            t.bW.d()
-            t.bN.save()
-            t.bo = true
-            try {
-                // f()/q() 会销毁暂停中的地图；纯贴图刷新保留场景，由原版单位重载重绑现有单位。
-                if (!preserveScene) t.f()
-                if (refreshGameArt) {
-                    synchronized(t.ai) { reloadContentResources(enabledByFileName, refreshGameArt = true) }
-                } else reloadUnitsWithSelection(enabledByFileName)
-            } finally { t.bo = false }
-            if (!preserveScene) t.q()
-        }
-    }
-
-    private fun reloadContentResources(enabledByFileName: Map<String, Boolean>?, refreshGameArt: Boolean) {
-        if (refreshGameArt) {
-            // 覆盖目录变化不会改变缓存 key。旧场景引用的图片由引擎和 GC 释放。
-            com.corrodinggames.rts.game.units.custom.ag.g.clear()
-            com.corrodinggames.rts.game.units.ce.bp()
-        }
-        reloadUnitsWithSelection(enabledByFileName)
-        if (refreshGameArt) logger.info("[GAMEART] native unit images reloaded on {}", Thread.currentThread().name)
-    }
-
-    /**
-     * `a(false, false)` 内部先扫描目录，再解析单位。扫描后的注入点会读取
-     * [ModReloadSelection]，因此本次扫描新建的模组也能在单位解析前获得正确状态。
-     */
-    private fun reloadUnitsWithSelection(enabledByFileName: Map<String, Boolean>?) {
+    override fun withLocalScene(refreshArt: Boolean, preserve: Boolean, rebuild: () -> Unit) {
         val t = GameEngine.t()
-        if (enabledByFileName == null) {
-            t.bW.a(false, false)
-            return
-        }
-
-        ModReloadSelection.activate(enabledByFileName)
+        t.bo = true
         try {
-            t.bW.a(false, false)
-        } finally {
-            ModReloadSelection.deactivate()
-        }
+            if (!preserve) t.f()
+            if (refreshArt) synchronized(t.ai) {
+                refreshNativeArt()
+                rebuild()
+            } else rebuild()
+        } finally { t.bo = false }
+        if (!preserve) t.q()
+    }
 
-        // 扫描后再保存，确保新登记模组的禁用状态能够跨重启恢复。
+    private fun refreshNativeArt() {
+        // GL 上传线程可能还在读 Bitmap，不能主动 recycle。
+        UnitLoader.g.clear()
+        com.corrodinggames.rts.game.units.ce.bp()
+    }
+
+    override fun pumpNetwork() = NetworkOnlyPump.duringReload(KeepConnectedReload.WATCHDOG_DELTA, watchdog = true)
+    override fun scanOnly() { GameEngine.t().bW.k() }
+    override fun parseNativeUnits() { GameEngine.t().bW.a(false, false) }
+    override fun persistSelection() {
+        val t = GameEngine.t()
         t.bW.d()
         t.bN.save()
     }
 
-    override suspend fun modUpdate() {
-        check(isReloadingMods.compareAndSet(false, true)) { "模组仍在重载，请等待完成" }
-        try {
-            runOnGameThread { GameEngine.t().bW.k() }
-        } finally {
-            isReloadingMods.set(false)
-        }
-    }
+    override fun loadedModPaths(): Set<String> = synchronized(UnitDefinition.c) {
+        UnitDefinition.c.mapNotNullTo(mutableSetOf()) { (it as? UnitDefinition)?.J }
+    }.mapTo(mutableSetOf()) { it.e() }
 
-    override suspend fun modReregister() {
-        auxiliaryReload("reregister") { GameEngine.t().bW.a(false, false) }
+    override fun sweep() = AndroidModResourceCache.sweep()
+    override fun releaseArchives(retired: Set<File>) = AndroidModSourceCache.instance.releaseRetired(retired)
+    override fun resourceCounts() = "units=${UnitDefinition.c.size} images=${UnitLoader.g.size} " +
+        "sounds=${UnitLoader.h.size} zip=${AndroidModSourceCache.instance.archiveCount}"
+
+    override suspend fun onGameThread(forceImmediate: Boolean, action: () -> Unit) {
+        if (forceImmediate) action() else runOnGameThread(action)
     }
 
     private suspend fun runOnGameThread(action: () -> Unit) {
@@ -443,45 +178,6 @@ class ModManagerImpl : ModManager {
                 withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { done.await() }
             }
             throw cancel
-        }
-    }
-
-    private suspend fun auxiliaryReload(stage: String, action: () -> Unit) {
-        io.github.rwpp.game.GameStartSafety.requireCanReload()
-        check(isReloadingMods.compareAndSet(false, true)) { "模组仍在重载，请等待完成" }
-        try {
-            game.invalidateModPlaytimeSnapshot()
-            runOnGameThread {
-                ModLoadSafety.run(stage, action)
-                // 两个入口都重建了单位表；成功后清理本轮未使用的缓存。
-                AndroidModResourceCache.sweep()
-            }
-        } finally {
-            game.invalidateModPlaytimeSnapshot()
-            isReloadingMods.set(false)
-        }
-    }
-
-    override suspend fun modSaveChange(enabledByFileName: Map<String, Boolean>?) {
-        check(!ContentProfiles.expansionActive) { "Leave the expansion game before changing ordinary Mods" }
-        auxiliaryReload("save-reload") {
-            val t = GameEngine.t()
-            t.bW.d()
-            t.bN.save()
-            reloadUnitsWithSelection(enabledByFileName)
-        }
-    }
-
-    override fun getModByName(name: String): Mod? {
-        return getAllMods().firstOrNull { it.name == name }
-    }
-
-    override fun deleteModFile(file: File): Boolean {
-        if (!isReloadingMods.compareAndSet(false, true)) return false
-        return try {
-            super.deleteModFile(file)
-        } finally {
-            isReloadingMods.set(false)
         }
     }
 

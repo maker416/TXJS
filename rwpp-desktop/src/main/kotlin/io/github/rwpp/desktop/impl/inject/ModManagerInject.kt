@@ -26,7 +26,7 @@ import io.github.rwpp.inject.InjectMode
 object ModManagerInject {
     @Inject("e", InjectMode.InsertBefore, "()V")
     fun preserveSelectionDuringRecovery(): Any =
-        if (io.github.rwpp.game.mod.ModLoadSafety.suppressSelectionSave || ContentProfiles.preserveSelection) io.github.rwpp.inject.InterruptResult.Unit else Unit
+        if (ModReloadSelection.suppressSelectionSave) io.github.rwpp.inject.InterruptResult.Unit else Unit
 
     @Inject("k", InjectMode.InsertBefore)
     fun a.invalidateChangedSourcesBeforeScan() {
@@ -68,11 +68,11 @@ object ModManagerInject {
                 mod.p?.let { add(it) }
                 mod.q?.let { add(it) }
             }
-            (ContentProfiles.resolve(candidates) ?: ModReloadSelection.resolve(candidates))?.let { enabled ->
+            ModReloadSelection.resolveForScan(candidates)?.let { enabled ->
                 mod.f = !enabled
             }
         }
-        DesktopLoadedModSnapshot.beforeLoad(mods)
+        if (!ModReloadSelection.unloading) DesktopLoadedModSnapshot.beforeLoad(mods)
         ContentProfiles.completeStartupScan()
     }
 }

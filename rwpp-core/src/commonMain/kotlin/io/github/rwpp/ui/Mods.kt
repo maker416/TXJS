@@ -57,7 +57,6 @@ import io.github.rwpp.game.mod.ModInfoParser
 import io.github.rwpp.game.mod.ModManager
 import io.github.rwpp.game.mod.ModSourceType
 import io.github.rwpp.game.mod.SelectableMod
-import io.github.rwpp.game.mod.requireModSelectionApplied
 import io.github.rwpp.game.mod.snapshotModSelection
 import io.github.rwpp.i18n.I18nType
 import io.github.rwpp.i18n.readI18n
@@ -475,21 +474,15 @@ fun ModsView(
     val modsBusy = isReloading || isDeleting || importProgress != null
 
     suspend fun reloadMods(knownStates: Map<String, Boolean>): List<FailedModLoadInfo> {
-        // Only this explicit Apply commits the temporary startup choice as the user's new selection.
-        io.github.rwpp.game.mod.ModLoadSafety.commitRecoverySelection()
-        withContext(Dispatchers.IO) {
-            // 在引擎加载单位定义之前应用开关，未启用的新模组不会解析单位（避免浪费时间）
-            modManager.modReload(enabledByFileName = knownStates)
-        }
+        withContext(Dispatchers.IO) { modManager.applyModSelection(knownStates) }
         val actualMods = modManager.getAllMods()
-        if (!UI.modReloadMemoryExhausted) requireModSelectionApplied(actualMods, knownStates)
         val files = loadModFiles(actualMods)
         // 重载已完成单位表重建，删除标记随之失效（否则“应用”会被永久拦截）
         deletedMod = false
         return collectFailedMods(files?.engineMods ?: actualMods)
     }
 
-    /** 进程内重载。OOM 由平台 runReloadCore 捕获并置位全局标志，此处负责归因与弹窗。 */
+    /** 进程内重载。OOM 由统一重载流程捕获并置位全局标志，此处负责归因与弹窗。 */
     fun doReloadInProcess() {
         if (!fileLoad.isReady || isReloading || isDeleting || importProgress != null) return
         // 点击时立即固定选择，防止协程启动/引擎扫描期间开关发生变化。
@@ -547,8 +540,7 @@ fun ModsView(
         isReloading = true
         val selection = snapshotModSelection(mods.toList())
         scope.launch {
-            // 删除后的重建同样要全量解析所有启用模组；若中途撞 OOM 由平台 catch 兜底
-            // （置位全局标志，不闪退），开关状态已随重载流程落盘，下次启动干净重建。
+            // 删除后的重建也走受控重载；只有解析并核验成功才保存本次选择。
             try {
                 reloadMods(selection)
             } catch (e: CancellationException) {

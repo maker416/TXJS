@@ -9,6 +9,7 @@ package io.github.rwpp.android.impl
 
 import android.media.SoundPool
 import com.corrodinggames.rts.game.units.custom.ag as UnitLoader
+import com.corrodinggames.rts.game.units.custom.e.a as ResourceType
 import com.corrodinggames.rts.game.units.custom.l as UnitDefinition
 import com.corrodinggames.rts.gameFramework.a.a as AndroidSoundFactory
 import com.corrodinggames.rts.gameFramework.a.b as PoolSound
@@ -20,6 +21,7 @@ import io.github.rwpp.game.mod.ModResourceCacheAdapter
 import io.github.rwpp.game.mod.DetachedModResources
 import io.github.rwpp.game.mod.ModResourceCacheSweeper
 import io.github.rwpp.game.mod.ReferenceFieldScanner
+import io.github.rwpp.game.mod.reconcileResourceIcons
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -54,7 +56,8 @@ internal class AndroidModResourceCache(
     override fun isSoundUsed(sound: EngineSound): Boolean = sound.g
 
     override fun retainedImages(): Set<EngineImage> =
-        scanner.collect(definitions()) + placeholders()
+        scanner.collect(definitions()) + placeholders() +
+            reconcileResourceIcons<ResourceType, EngineImage>({ it.a }, { it.y }, { it.y = null })
 
     /** Bitmap 与着色副本交给 GC；没有需要主动释放的依赖。 */
     override fun dependentImages(image: EngineImage): List<EngineImage> = emptyList()

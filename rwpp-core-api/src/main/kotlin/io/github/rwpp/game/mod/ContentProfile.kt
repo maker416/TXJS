@@ -26,8 +26,15 @@ data class ModSettingsSnapshot(val modSettings: String?, val version: Int, val l
 
 /** Engine-independent source policy, used by every native scan before parsing units. */
 object ContentProfiles {
-    @Volatile var current: ContentProfile = ContentProfile.Normal()
-        private set
+    // 同一份档案会被原版多次扫描，不能每遇到一个本地模组就重新规范化所有目标路径。
+    private class IndexedProfile(val profile: ContentProfile) {
+        val expansion = (profile as? ContentProfile.Expansion)?.sources?.mapTo(mutableSetOf()) { it.file.canonicalPath }
+        val ordinary = (profile as? ContentProfile.Normal)?.selection?.let(::ModSelectionIndex)
+    }
+    @Volatile private var indexed = IndexedProfile(ContentProfile.Normal())
+    var current: ContentProfile
+        get() = indexed.profile
+        private set(value) { indexed = IndexedProfile(value) }
     @Volatile var preserveSelection: Boolean = false
         private set
     @Volatile private var roots: List<File> = emptyList()
@@ -49,13 +56,12 @@ object ContentProfiles {
 
     /** null leaves an ordinary native selection alone; expansion selection never falls back by filename. */
     fun resolve(candidates: List<String>): Boolean? {
-        val profile = current
-        if (profile is ContentProfile.Expansion) {
-            val files = profile.sources.map { it.file.canonicalPath }.toSet()
+        val policy = indexed
+        policy.expansion?.let { files ->
             return candidates.any { runCatching { File(it).canonicalPath in files }.getOrDefault(false) }
         }
         if (candidates.any(::isExpansionPath)) return false
-        return (profile as ContentProfile.Normal).selection?.let { resolveModEnabledByFileName(candidates, it) }
+        return policy.ordinary?.enabled(candidates)
     }
 
     fun stage(profile: ContentProfile) { current = profile; preserveSelection = true }

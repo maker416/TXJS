@@ -9,8 +9,11 @@ package io.github.rwpp.desktop.impl.inject
 
 import com.corrodinggames.rts.game.units.custom.ab
 import com.corrodinggames.rts.game.units.custom.l
+import com.corrodinggames.rts.gameFramework.SettingsEngine
+import io.github.rwpp.inject.RedirectFieldRead
 import io.github.rwpp.core.ModSyncController
 import io.github.rwpp.game.mod.KeepConnectedReload
+import io.github.rwpp.game.mod.ModReloadSelection
 import io.github.rwpp.game.mod.ReloadAbortToVanilla
 import io.github.rwpp.inject.Inject
 import io.github.rwpp.inject.InjectClass
@@ -45,6 +48,15 @@ object CustomUnitInject {
  */
 @InjectClass(com.corrodinggames.rts.game.units.custom.ag::class)
 object CustomUnitLoadInject {
+    private const val loadDirectorySignature =
+        "(Ljava/lang/String;IZLcom/corrodinggames/rts/gameFramework/i/b;Ljava/lang/String;Ljava/lang/String;)V"
+
+    // 不临时写 SettingsEngine：原版扫描可能在解析中途保存设置。
+    @JvmStatic
+    @RedirectFieldRead("a", loadDirectorySignature, "com.corrodinggames.rts.gameFramework.SettingsEngine", "loadDisabledModData")
+    fun loadDisabledModData(settings: Any): Boolean =
+        !ModReloadSelection.controlled && (settings as SettingsEngine).loadDisabledModData
+
     @Inject("a", InjectMode.InsertBefore,
         "(Ljava/lang/String;Lcom/corrodinggames/rts/gameFramework/i/b;Ljava/lang/String;Ljava/lang/String;)Lcom/corrodinggames/rts/game/units/custom/l;")
     @Suppress("UNUSED_PARAMETER")
@@ -68,7 +80,7 @@ object CustomUnitLoadInject {
     @Inject(
         "a",
         InjectMode.InsertBefore,
-        "(Ljava/lang/String;IZLcom/corrodinggames/rts/gameFramework/i/b;Ljava/lang/String;Ljava/lang/String;)V",
+        loadDirectorySignature,
     )
     @Suppress("UNUSED_PARAMETER")
     fun abortCustomModLoadIfRequested(

@@ -12,6 +12,7 @@ import com.corrodinggames.rts.game.units.custom.l
 import com.corrodinggames.rts.gameFramework.SettingsEngine
 import io.github.rwpp.core.ModSyncController
 import io.github.rwpp.game.mod.KeepConnectedReload
+import io.github.rwpp.game.mod.ModReloadSelection
 import io.github.rwpp.game.mod.ReloadAbortToVanilla
 import io.github.rwpp.inject.Inject
 import io.github.rwpp.inject.InjectClass
@@ -49,22 +50,12 @@ object CustomUnitInject {
 object CustomUnitLoadInject {
     private const val loadDirectorySignature =
         "(Ljava/lang/String;IZLcom/corrodinggames/rts/gameFramework/i/b;Ljava/lang/String;Ljava/lang/String;)V"
-    private val skipDisabledMods = ThreadLocal<Boolean>()
-
-    internal fun withoutDisabledMods(reload: () -> Unit) {
-        skipDisabledMods.set(true)
-        try {
-            reload()
-        } finally {
-            skipDisabledMods.remove()
-        }
-    }
 
     // 原版扫描目录时可能保存设置。只替换本次解析对该设置的读取。
     @JvmStatic
     @RedirectFieldRead("a", loadDirectorySignature, "com.corrodinggames.rts.gameFramework.SettingsEngine", "loadDisabledModData")
     fun loadDisabledModData(settings: Any): Boolean =
-        skipDisabledMods.get() != true && (settings as SettingsEngine).loadDisabledModData
+        !ModReloadSelection.controlled && (settings as SettingsEngine).loadDisabledModData
 
     @Inject("a", InjectMode.InsertBefore,
         "(Ljava/lang/String;Lcom/corrodinggames/rts/gameFramework/i/b;Ljava/lang/String;Ljava/lang/String;)Lcom/corrodinggames/rts/game/units/custom/l;")

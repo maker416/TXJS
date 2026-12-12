@@ -234,10 +234,11 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        LauncherVisibility.setVisible(false)
         super.onStop()
         configIO.saveAllConfig()
-        if(gameView != null) GameEngine.t()?.b(gameView)
+        // onPause 已隐藏本实例。重建时旧实例的 onStop 可能晚于新实例的 onResume，
+        // 不能再隐藏新菜单或停止共享 GameView，否则网游重载后会跳过游戏线程恢复。
+        if (!LauncherVisibility.visible.value && gameView != null) GameEngine.t()?.b(gameView)
     }
 
     companion object {

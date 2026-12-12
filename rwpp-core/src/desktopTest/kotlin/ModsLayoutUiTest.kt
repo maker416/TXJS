@@ -87,7 +87,7 @@ class ModsLayoutUiTest {
                     stub(ModManager::class.java) { name, args ->
                         when (name) {
                             "getAllMods" -> fixtures
-                            "modReload" -> {
+                            "applyModSelection" -> {
                                 fixtures = fixtures.filter { File(it.path).exists() }
                                 Unit
                             }

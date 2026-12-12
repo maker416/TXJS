@@ -17,6 +17,7 @@ import io.github.rwpp.game.mod.ModSourceTracker
 import io.github.rwpp.game.mod.archiveFile
 import io.github.rwpp.game.mod.archivePath
 import io.github.rwpp.game.mod.pathBelongsToSource
+import io.github.rwpp.game.mod.releaseRetiredModArchives
 import java.io.File
 import java.io.IOException
 import java.util.WeakHashMap
@@ -88,6 +89,14 @@ internal class DesktopModSourceCache(
         }
         return closing
     }
+
+    val archiveCount: Int get() = zipMap().let { synchronized(it) { it.size } }
+
+    fun releaseRetired(retired: Set<File>): Int = releaseRetiredModArchives(
+        zipMap(), retired,
+        source = { _, handle -> (openZipField.get(handle) as? ZipFile)?.let { File(it.name) } },
+        unlink = { EngineZipCache.e(it, false) },
+    )
 
     fun beforeScan(manager: EngineModManager) {
         val mods = mods(manager).toList()

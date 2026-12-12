@@ -20,12 +20,9 @@ fun snapshotModSelection(mods: List<Mod>): Map<String, Boolean> =
 
 /** 校验实际解析使用的选择；不能在解析结束后补写开关来伪装加载成功。 */
 fun requireModSelectionApplied(mods: List<Mod>, selection: Map<String, Boolean>) {
-    val mismatches = mods.filter {
-        it.isEnabled != resolveModEnabledByFileName(listOf(it.path), selection)
-    }
-    val missing = selection.filter { (path, enabled) ->
-        enabled && mods.none { resolveModEnabledByFileName(listOf(it.path), mapOf(path to true)) }
-    }.keys
+    val index = ModSelectionIndex(selection)
+    val mismatches = mods.filter { it.isEnabled != index.enabled(listOf(it.path)) }
+    val missing = index.missingEnabled(mods.map { it.path })
     check(mismatches.isEmpty() && missing.isEmpty()) {
         "Mod reload selection was not applied: " +
             (mismatches.map { it.name } + missing.map { File(it).name }).joinToString()

@@ -81,9 +81,8 @@ object Logic : Initialization {
             "[MODSYNC-HOST] disabling network cache mods before hosting: ${networkEnabled.map { it.name }}"
         )
         val enabledByFileName = mods.associate { mod ->
-            File(mod.path).name.lowercase() to (mod.isEnabled && !mod.isNetworkMod)
+            File(mod.path).canonicalPath to (mod.isEnabled && !mod.isNetworkMod)
         }
-        networkEnabled.forEach { it.isEnabled = false }
         manager.modReload(forceImmediate = true, enabledByFileName = enabledByFileName)
         return true
     }
@@ -100,11 +99,7 @@ object Logic : Initialization {
         if (enabled.isEmpty()) return false
 
         logger.info("[HOST] disabling all mods before vanilla host: ${enabled.map { it.name }}")
-        val enabledByFileName = mods.associate { mod ->
-            File(mod.path).name.lowercase() to false
-        }
-        enabled.forEach { it.isEnabled = false }
-        manager.modReload(forceImmediate = true, enabledByFileName = enabledByFileName)
+        manager.modReload(forceImmediate = true, enabledByFileName = emptyMap())
         return true
     }
 

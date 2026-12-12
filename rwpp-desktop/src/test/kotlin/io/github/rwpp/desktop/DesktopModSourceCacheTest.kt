@@ -24,6 +24,26 @@ import java.util.zip.ZipOutputStream
 import kotlin.test.*
 
 class DesktopModSourceCacheTest {
+    @Test fun retiringSourceReleasesAliasesAndAllowsReopeningWithoutDeletingTheArchive() = fixture { root ->
+        val file = File(root, "demo.rwmod")
+        val neighbour = File(root, "other/demo.rwmod").apply { requireNotNull(parentFile).mkdirs() }
+        writeArchive(file, "root", "retired")
+        writeArchive(neighbour, "root", "active")
+        val original = assertNotNull(EngineZipCache.d(file.path, true))
+        val other = assertNotNull(EngineZipCache.d(neighbour.path, true))
+        val alias = File(root, "alias.rwmod").path
+        synchronized(zipMap) { zipMap[alias] = EngineZip(alias, file.path) }
+        val cache = cache(root)
+        assertEquals(2, cache.releaseRetired(setOf(file.canonicalFile)))
+        assertFalse(alias in zipMap || file.path in zipMap)
+        assertSame(other, EngineZipCache.d(neighbour.path, true))
+        assertEquals("active", read(other))
+        assertEquals(0, cache.releaseRetired(setOf(file.canonicalFile)))
+        val reopened = assertNotNull(EngineZipCache.d(file.path, true))
+        assertNotSame(original, reopened)
+        assertEquals("retired", read(reopened))
+    }
+
     @Test fun deletionReleasesEveryEngineHandleOnThePhysicalArchive() = fixture { root ->
         val archive = File(root, "download.network.rwmod")
         val neighbour = File(root, "download.network-2.rwmod")

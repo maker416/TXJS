@@ -51,6 +51,20 @@ class ModResourceCacheSweeperTest {
         }
     }
 
+    @Test fun changingArtTracksOldTexturesButDoesNotInvalidateSounds() {
+        val adapter = FakeAdapter()
+        adapter.images["mod/image"] = Image("image", used = true)
+        val sound = Sound("sound", used = true)
+        adapter.sounds["mod/sound"] = sound
+        val old = ModResourceCacheSweeper.invalidateSources(adapter, { true }, imagesOnly = true)
+        assertTrue(adapter.images.isEmpty())
+        assertSame(sound, adapter.sounds["mod/sound"])
+        assertTrue(adapter.releasedImages.isEmpty())
+        assertNull(ModResourceCacheSweeper.releaseInvalidated(adapter, old))
+        assertEquals(listOf("image"), adapter.releasedImages)
+        assertTrue(adapter.releasedSounds.isEmpty())
+    }
+
     @Test fun invalidationRemovesMatchingKeysWithoutReleasingLiveAliasesOrTheirDependents() {
         val adapter = FakeAdapter()
         val team = Image("shared-team")

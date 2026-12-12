@@ -7,6 +7,7 @@
 
 package io.github.rwpp.desktop.impl.inject
 
+import com.corrodinggames.rts.game.units.custom.ay as EffectTemplate
 import com.corrodinggames.rts.gameFramework.d.c as EffectEngine
 import com.corrodinggames.rts.gameFramework.d.e as Effect
 import com.corrodinggames.rts.gameFramework.d.h as EffectPriority
@@ -67,13 +68,18 @@ object EffectLimitInject {
 
     @Inject("a", InjectMode.InsertBefore, "(Z)V")
     fun EffectEngine.beforeEffectClear(keep: Boolean): Any {
-        val hint = unlimitedHint ?: return Unit
-        if (!keep) {
-            track(this, hint)
-            hint.pool = null
-            traversalCapacity = EffectEngine.f.size
-            pendingEnd = 0
+        if (keep) return Unit
+        // 原版清场只复位活跃标记和计数，已死亡的特效也可能挂着旧单位或模组模板。
+        // 仅断开引用，不触发死亡回调、不动池容量和计数；默认上限模式同样需要清理。
+        for (effect in EffectEngine.f) {
+            effect.b = null
+            effect.a = EffectTemplate.defaultEffectTemplate
         }
+        val hint = unlimitedHint ?: return Unit
+        track(this, hint)
+        hint.pool = null
+        traversalCapacity = EffectEngine.f.size
+        pendingEnd = 0
         return Unit
     }
 

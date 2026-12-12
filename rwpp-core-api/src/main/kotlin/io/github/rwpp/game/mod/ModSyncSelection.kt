@@ -30,6 +30,18 @@ fun selectModSyncFiles(
     (matched?.let { File(it.path) } ?: cache.activate(descriptor).payloadFile).canonicalFile
 }.toSet()
 
+/** Direct 和房内同步只提交目标，不在获得重载锁、进入引擎线程前改动现有开关。 */
+fun modSyncSelection(mods: List<Mod>, selectedFiles: Set<File>): Map<String, Boolean> = buildMap {
+    mods.forEach { mod ->
+        val file = File(mod.path).canonicalFile
+        put(file.path, file in selectedFiles)
+    }
+    // 也包含刚激活、待本轮扫描登记的网络模组。
+    selectedFiles.forEach { put(it.path, true) }
+}
+
+enum class ModSyncPhase { BEFORE_JOIN, IN_ROOM }
+
 /** 返回本地或缓存已满足的清单身份，供 Direct 只下载缺失项。 */
 fun findMatchingModSyncKeys(
     mods: List<Mod>,
@@ -60,6 +72,7 @@ fun isEnabledModSetExact(
     onHashFailure: (Mod, Exception) -> Unit = { _, _ -> },
 ): Boolean {
     val enabled = mods.filter { it.isEnabled }
+    if (enabled.any { it.errorMessage != null }) return false
     val expectedByName = descriptors.associateBy { it.name }
     if (enabled.size != descriptors.size || enabled.map { it.name }.toSet() != expectedByName.keys) return false
     return enabled.all { mod ->

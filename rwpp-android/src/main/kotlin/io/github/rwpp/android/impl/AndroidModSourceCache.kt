@@ -18,6 +18,7 @@ import io.github.rwpp.game.mod.ModSourceTracker
 import io.github.rwpp.game.mod.archiveFile
 import io.github.rwpp.game.mod.archivePath
 import io.github.rwpp.game.mod.pathBelongsToSource
+import io.github.rwpp.game.mod.releaseRetiredModArchives
 import java.io.File
 
 /** 扫描前刷新被替换的来源；只在引擎原有扫描线程调用，不在文件导入线程操作引擎。 */
@@ -32,6 +33,15 @@ internal class AndroidModSourceCache(
     private val selection = mutableMapOf<String, Pair<Boolean, Boolean>>()
     private val pendingChanges = linkedMapOf<String, MutableSet<String>>()
     private var scannedExpansionSources = emptySet<String>()
+
+    val archiveCount: Int get() = synchronized(zipCache) { zipCache.size }
+
+    fun releaseRetired(retired: Set<File>): Int = releaseRetiredModArchives(
+        zipCache, retired,
+        // SAF 可能将内容复制到临时文件；沿用扫描器对逻辑路径的存储后端解析。
+        source = { key, _ -> source(key) },
+        unlink = { ZipLoader.m(it) },
+    )
 
     fun beforeScan(manager: EngineModManager) {
         // A profile switch does not mutate the package archive, so ModSourceTracker will not

@@ -172,6 +172,42 @@ class EffectLimitInjectionTest {
         fun end(): Int = engine.getField("g").getInt(null)
     }
 
+    @Test fun clearDropsOwnersAndTemplatesFromAllSlotsOnlyWhenDiscardingEffects() = withEngine { loader ->
+        val core = Core(loader)
+        val owner = core.effect.getField("b")
+        val template = core.effect.getField("a")
+        val defaultTemplate = assertNotNull(template.type.getField("defaultEffectTemplate").get(null))
+        val custom = template.type.getDeclaredConstructor(String::class.java)
+            .apply { isAccessible = true }.newInstance("test")
+        // Use a real attachable emitter without registering it in the global world.
+        val unsafe = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe")
+            .apply { isAccessible = true }.get(null) as sun.misc.Unsafe
+        val emitter = unsafe.allocateInstance(loader.loadClass("com.corrodinggames.rts.gameFramework.d.f"))
+        for (limit in listOf(0, Int.MAX_VALUE)) {
+            core.configure(limit)
+            val instance = core.fresh(3, 3)
+            val pool = core.pool()
+            assertNotNull(core.allocate.invoke(instance, core.priorities.last()))
+            for (slot in pool) {
+                owner.set(slot, emitter)
+                template.set(slot, custom)
+            }
+            core.clear.invoke(instance, true)
+            assertEquals(1, core.count(instance))
+            for (slot in pool) {
+                assertSame(emitter, owner.get(slot))
+                assertSame(custom, template.get(slot))
+            }
+            core.clear.invoke(instance, false)
+            assertSame(pool, core.pool())
+            assertEquals(0, core.count(instance))
+            for (slot in pool) {
+                assertNull(owner.get(slot))
+                assertSame(defaultTemplate, template.get(slot))
+            }
+        }
+    }
+
     @Test fun injectedAllocatorGrowsPastBothOriginalCapsAndKeepsEffectsAlive() = withEngine { loader ->
         val core = Core(loader)
         core.configure(Int.MAX_VALUE)

@@ -8,6 +8,7 @@
 package io.github.rwpp.desktop.impl
 
 import com.corrodinggames.rts.game.units.custom.ag as UnitLoader
+import com.corrodinggames.rts.game.units.custom.e.a as ResourceType
 import com.corrodinggames.rts.game.units.custom.l as UnitDefinition
 import com.corrodinggames.rts.gameFramework.a.i as EngineSound
 import com.corrodinggames.rts.gameFramework.l as GameEngine
@@ -20,6 +21,7 @@ import io.github.rwpp.game.mod.ModResourceCacheAdapter
 import io.github.rwpp.game.mod.DetachedModResources
 import io.github.rwpp.game.mod.ModResourceCacheSweeper
 import io.github.rwpp.game.mod.ReferenceFieldScanner
+import io.github.rwpp.game.mod.reconcileResourceIcons
 
 /**
  * 桌面引擎缓存适配器（字段名对应 lib/game-lib.jar）。
@@ -56,7 +58,8 @@ class DesktopModResourceCache internal constructor(
     override fun isSoundUsed(sound: EngineSound): Boolean = sound.g
 
     override fun retainedImages(): Set<EngineImage> =
-        scanner.collect(definitions()) + placeholders()
+        scanner.collect(definitions()) + placeholders() +
+            reconcileResourceIcons<ResourceType, EngineImage>({ it.a }, { it.y }, { it.y = null })
 
     override fun dependentImages(image: EngineImage): List<EngineImage> {
         val result = mutableListOf<EngineImage>()
@@ -118,14 +121,19 @@ class DesktopModResourceCache internal constructor(
         private val invalidatedSources = mutableListOf<DetachedModResources<EngineImage, EngineSound>>()
 
         /** 只摘除来源对应的 key；旧单位仍可能引用资源，延后到成功重载后释放。 */
-        fun invalidateSources(belongs: (String) -> Boolean) {
+        fun invalidateSources(belongs: (String) -> Boolean) = invalidateSources(belongs, imagesOnly = false)
+
+        /** 已清场的美术切换也要跟踪旧图；直接 clear 会让 Slick 的 s.y 永久持有它们。 */
+        fun invalidateImages() = invalidateSources({ true }, imagesOnly = true)
+
+        private fun invalidateSources(belongs: (String) -> Boolean, imagesOnly: Boolean) {
             val adapter = adapter() ?: return
             synchronized(invalidatedSources) {
                 val pending = invalidatedSources.mapNotNull { ModResourceCacheSweeper.relinquishCached(adapter, it) }
                 invalidatedSources.clear()
                 invalidatedSources.addAll(pending)
             }
-            val detached = ModResourceCacheSweeper.invalidateSources(adapter, belongs)
+            val detached = ModResourceCacheSweeper.invalidateSources(adapter, belongs, imagesOnly)
             if (!detached.isEmpty) synchronized(invalidatedSources) { invalidatedSources += detached }
         }
 

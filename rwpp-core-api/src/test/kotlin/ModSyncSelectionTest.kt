@@ -9,6 +9,7 @@ import io.github.rwpp.game.mod.Mod
 import io.github.rwpp.game.mod.NetworkModCache
 import io.github.rwpp.game.mod.NetworkModCacheEntry
 import io.github.rwpp.game.mod.NetworkModDescriptor
+import io.github.rwpp.game.mod.modSyncSelection
 import io.github.rwpp.game.mod.resolveModEnabledByFileName
 import io.github.rwpp.game.mod.selectModSyncFiles
 import java.io.File
@@ -23,7 +24,7 @@ class ModSyncSelectionTest {
         override val id = 1
         override val description = ""
         override val minVersion = ""
-        override val errorMessage: String? = null
+        override var errorMessage: String? = null
         override var isEnabled = true
         override val path get() = file.path
         override fun getRamUsed() = ""
@@ -53,8 +54,11 @@ class ModSyncSelectionTest {
             val bytes = "new units".encodeToByteArray()
             val descriptor = NetworkModDescriptor.fromBytes("Demo", bytes)
             val cache = Cache(root, bytes)
-            val selected = selectModSyncFiles(listOf(FileMod("Demo", stale)), listOf(descriptor), cache)
-            val selection = selected.associate { it.path to true }
+            val current = FileMod("Demo", stale)
+            val selected = selectModSyncFiles(listOf(current), listOf(descriptor), cache)
+            val selection = modSyncSelection(listOf(current), selected)
+            assertTrue(current.isEnabled, "planning must not mutate the running engine")
+            assertEquals(false, selection[stale.canonicalPath])
 
             assertEquals(1, cache.activations)
             assertEquals(1, selected.size)
@@ -136,6 +140,8 @@ class ModSyncSelectionTest {
             stale.isEnabled = false
             correct.isEnabled = true
             assertTrue(io.github.rwpp.game.mod.isEnabledModSetExact(listOf(stale, correct), listOf(descriptor), cache))
+            correct.errorMessage = "broken unit"
+            assertFalse(io.github.rwpp.game.mod.isEnabledModSetExact(listOf(stale, correct), listOf(descriptor), cache))
         } finally {
             root.deleteRecursively()
         }

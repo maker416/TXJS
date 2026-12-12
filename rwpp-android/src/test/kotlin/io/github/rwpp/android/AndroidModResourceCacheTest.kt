@@ -7,6 +7,7 @@
 package io.github.rwpp.android
 
 import android.media.SoundPool
+import com.corrodinggames.rts.game.units.custom.e.a as ResourceType
 import com.corrodinggames.rts.game.units.custom.l as UnitDefinition
 import com.corrodinggames.rts.gameFramework.a.a as AndroidSoundFactory
 import com.corrodinggames.rts.gameFramework.a.b as PoolSound
@@ -15,6 +16,7 @@ import com.corrodinggames.rts.gameFramework.m.e as EngineImage
 import io.github.rwpp.android.impl.AndroidModResourceCache
 import io.github.rwpp.game.mod.ModResourceCacheSweeper
 import io.github.rwpp.game.mod.ReferenceFieldScanner
+import io.github.rwpp.utils.Reflect
 import kotlin.test.*
 
 /** 用真实引擎类验证 Android 适配器；不构造 Bitmap / SoundPool（android.jar 为占位实现）。 */
@@ -26,6 +28,32 @@ class AndroidModResourceCacheTest {
     private fun <T> allocateInstance(type: Class<T>): T = type.cast(allocate.invoke(unsafe, type))
 
     private class Definition(@JvmField val body: EngineImage?)
+
+    @Test fun inactiveResourceLosesItsIconButKeepsItsIdentityAndSharedActiveImage() {
+        val types = requireNotNull(Reflect.reifiedGet<ResourceType, ArrayList<ResourceType>>(null, "A"))
+        val icon = EngineImage()
+        val constructor = ResourceType::class.java.getDeclaredConstructor().apply { isAccessible = true }
+        val active = constructor.newInstance().apply { a = true; y = icon }
+        val retired = constructor.newInstance().apply { a = false; y = icon }
+        val images = linkedMapOf("icons/shared.png" to icon)
+        val adapter = AndroidModResourceCache(definitions = { emptyList() }, placeholders = { emptyList() },
+            imageMap = { images }, soundMap = { linkedMapOf() })
+        types.add(active)
+        types.add(retired)
+        try {
+            assertNotNull(ModResourceCacheSweeper.sweep(adapter))
+            assertNull(retired.y)
+            assertTrue(retired in types)
+            assertSame(icon, active.y)
+            assertSame(icon, images.values.single())
+            active.a = false
+            assertEquals(1, ModResourceCacheSweeper.sweep(adapter)?.removedImageKeys)
+            assertNull(active.y)
+        } finally {
+            types.remove(retired)
+            types.remove(active)
+        }
+    }
 
     @Test fun engineStructureMatchesTheAdapterBinding() {
         assertTrue(AndroidModResourceCache.available, "android-game-lib 结构变化：适配器必须关闭清理而非误判")

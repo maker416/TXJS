@@ -47,11 +47,13 @@ object KeepConnectedReload {
     }
 
     fun requestAbortToVanilla() {
+        // 选源期间网络闸门尚未开启，上一轮的回落结果不能替代本轮。
+        if (!active) vanillaFallbackDoneFlag.set(false)
         abortToVanillaFlag.set(true)
         refreshMenuAfterAbortFlag.set(true)
     }
 
-    fun shouldAbortCustomModLoad(): Boolean = abortToVanillaFlag.get()
+    fun shouldAbortCustomModLoad(): Boolean = active && abortToVanillaFlag.get()
 
     /** 第二次原版-only 重载前解除注入抛出，避免把原版目录加载也打断。 */
     fun disarmAbortInject() {

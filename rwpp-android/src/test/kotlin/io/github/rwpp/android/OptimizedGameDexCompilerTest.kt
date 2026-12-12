@@ -68,6 +68,19 @@ class OptimizedGameDexCompilerTest {
             assertTrue(Builder.rootInfo!!.injectInfos.isNotEmpty())
             Builder.applyConfig()
             assertAnonymousDisplayHooks(library)
+            val disabled = Builder.rootInfo!!.redirectFieldReadInfos.single { it.fieldName == "loadDisabledModData" }
+            val original = library.classTree.defPool.get(disabled.className)
+                .getDeclaredMethods("__original__a").single { it.signature == disabled.methodDesc }
+            var calls = 0
+            original.instrument(object : ExprEditor() {
+                override fun edit(call: MethodCall) {
+                    if (call.className == disabled.hookClassName && call.methodName == disabled.hookMethod) calls++
+                }
+                override fun edit(access: FieldAccess) {
+                    check(!access.isReader || access.fieldName != disabled.fieldName)
+                }
+            })
+            assertTrue(calls > 0, "取消注入的跳板不能绕过禁用模组策略")
             val injectedJar = File(directory, "injected.jar")
             Builder.buildJar(injectedJar, library.classTree.allClasses, library.lib)
             val optimized = File(directory, "injected.dex")
@@ -75,6 +88,7 @@ class OptimizedGameDexCompilerTest {
             val dex = Dex(optimized)
             assertEquals(library.classTree.allClasses.size, dex.classDefs().count())
             val signatures = methods(dex).keys
+            assertTrue("Lcom/corrodinggames/rts/game/i;->__original__g()V" in signatures)
             assertTrue("Lcom/corrodinggames/rts/game/units/ce;->__original__a(FZ)V" in signatures)
             assertTrue("Lcom/corrodinggames/rts/game/units/ce;->__redirect__a__a(Landroid/graphics/RectF;Landroid/graphics/Paint;)V" in signatures)
             assertTrue("Lcom/corrodinggames/rts/game/units/ce;->getAttackRangeHighlighted()Z" in signatures)

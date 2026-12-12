@@ -8,6 +8,7 @@
 package io.github.rwpp.game.mod
 
 import io.github.rwpp.game.GameStartSafety
+import io.github.rwpp.utils.Reflect
 import java.lang.reflect.Field
 import java.lang.reflect.Modifier
 import java.util.Collections
@@ -29,7 +30,7 @@ interface ModResourceCacheAdapter<I : Any, S : Any> {
     fun isImageUsed(image: I): Boolean
     fun isSoundUsed(sound: S): Boolean
 
-    /** 无论标记如何都不得释放：当前单位定义直接引用的贴图、引擎共享占位图等。 */
+    /** 解析成功后整理资源图标，并保护活动图标、当前单位直接引用的贴图和共享占位图。 */
     fun retainedImages(): Set<I>
 
     /** 只属于 [image] 的派生贴图（队伍着色副本等），与父贴图一同释放。 */
@@ -38,6 +39,21 @@ interface ModResourceCacheAdapter<I : Any, S : Any> {
     /** 释放单个贴图；可能需要在持有 GL 上下文的线程调用。 */
     fun releaseImage(image: I)
     fun releaseSound(sound: S)
+}
+
+/**
+ * 两端原版 custom.e.a 的静态表 A 按名称复用资源类型。原版重建活动表时只更新 a 标志，
+ * 已停用的类型却继续引用旧图标 y。保留类型身份，只断开失效图标；活动图标交给常规清理保护。
+ * 仅在原版完成解析后调用，绑定失败由外层 sweeper 放弃本轮释放。
+ */
+inline fun <reified R : Any, I : Any> reconcileResourceIcons(
+    active: (R) -> Boolean, icon: (R) -> I?, clearIcon: (R) -> Unit,
+): List<I> = requireNotNull(Reflect.reifiedGet<R, List<R>>(null, "A")).mapNotNull { resource ->
+    val image = icon(resource) ?: return@mapNotNull null
+    if (active(resource)) image else {
+        clearIcon(resource)
+        null
+    }
 }
 
 /** 已从缓存移出、尚未释放的资源。可在另一线程交给 [ModResourceCacheSweeper.release]。 */
@@ -67,9 +83,15 @@ object ModResourceCacheSweeper {
     fun <I : Any, S : Any> invalidateSources(
         adapter: ModResourceCacheAdapter<I, S>,
         belongs: (String) -> Boolean,
+    ): DetachedModResources<I, S> = invalidateSources(adapter, belongs, imagesOnly = false)
+
+    fun <I : Any, S : Any> invalidateSources(
+        adapter: ModResourceCacheAdapter<I, S>,
+        belongs: (String) -> Boolean,
+        imagesOnly: Boolean,
     ): DetachedModResources<I, S> {
         val imageKeys = adapter.images.keys.filter(belongs).toSet()
-        val soundKeys = adapter.sounds.keys.filter(belongs).toSet()
+        val soundKeys = if (imagesOnly) emptySet() else adapter.sounds.keys.filter(belongs).toSet()
         val liveImages = identitySet<I>().apply {
             addAll(orderedImages(adapter, adapter.images.filterKeys { it !in imageKeys }.values))
         }

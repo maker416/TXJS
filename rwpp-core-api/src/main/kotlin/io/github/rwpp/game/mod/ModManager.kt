@@ -22,6 +22,15 @@ interface ModManager : KoinComponent {
     suspend fun applyContentProfile(profile: ContentProfile, refreshGameArt: Boolean = true) {
         error("Content profiles are unsupported")
     }
+
+    /** 连接前和房内同步共用选源、激活、加载和最终校验。返回 false 时不能上报 synced。 */
+    suspend fun reloadSyncedMods(
+        descriptors: List<NetworkModDescriptor>,
+        cache: NetworkModCache,
+        phase: ModSyncPhase,
+        onHashFailure: (Mod, Exception) -> Unit = { _, _ -> },
+    ): Boolean = error("Manifest-based reload is unsupported")
+
     /** 仅在成功加载的内容快照与清单、当前来源及启用状态均一致时返回 true。未实现的平台保守重载。 */
     suspend fun isLoadedModSetExact(
         descriptors: List<NetworkModDescriptor>,
@@ -52,6 +61,9 @@ interface ModManager : KoinComponent {
         enabledByFileName: Map<String, Boolean>? = null,
     )
 
+    /** 模组页显式应用：与普通重载共用解析路径，只有此入口允许将临时恢复选择转为持久配置。 */
+    suspend fun applyModSelection(selection: Map<String, Boolean>) = modReload(enabledByFileName = selection)
+
     /**
      * 美术包切换专用：使图片路径缓存失效，重读原生单位图片（含队伍色派生图），再重载单位。
      * 仅可在离线菜单调用；沿用平台普通重载的互斥、线程/GL 所有权和失败保护。
@@ -63,7 +75,7 @@ interface ModManager : KoinComponent {
     /**
      * 进房后模组同步专用的「保连接」重载：保存并按指定状态重建单位注册表，
      * 但不停止引擎线程、不清理场景——即不调用引擎的 f()/q()（桌面端 e()/x()）。
-     * 解析在当前协程线程执行，**禁止**把 `bW.a()` 投进游戏主循环 `i.b`/`a(float,int)`：
+     * 解析在 IO 工作线程执行，**禁止**把 `bW.a()` 投进游戏主循环 `i.b`/`a(float,int)`：
      * 主循环被占满则网络保活停摆。置位 [KeepConnectedReload] 期间主循环只泵网络并跳过单位 tick，
      * 主循环卡住时由看门狗补泵。与 [modSaveChange] 一样在单位解析前应用 [enabledByFileName]。
      * PC 工作线程必须绑定与主窗口共享的 GL 上下文，期间跳过原版绘制；解析不占游戏线程。

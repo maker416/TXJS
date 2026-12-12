@@ -61,6 +61,7 @@ object ProtectedRwmodDetector {
         enabledByFileName: Map<String, Boolean>?,
         searchDirs: List<File>,
     ): List<String> {
+        val selection = enabledByFileName?.let(::ModSelectionIndex)
         val engineFileNames = engineMods
             .map { File(it.path).name.lowercase(Locale.ROOT) }
             .toSet()
@@ -78,7 +79,7 @@ object ProtectedRwmodDetector {
 
         for (mod in engineMods) {
             val file = File(mod.path)
-            val enabled = enabledByFileName?.let { resolveModEnabledByFileName(listOf(file.path), it) } ?: mod.isEnabled
+            val enabled = selection?.enabled(listOf(file.path)) ?: mod.isEnabled
             if (enabled) consider(file, mod.displayName)
         }
 
@@ -87,7 +88,7 @@ object ProtectedRwmodDetector {
                 if (!file.isFile || !file.extension.equals("rwmod", ignoreCase = true)) return@forEach
                 val key = file.name.lowercase(Locale.ROOT)
                 val enabled = when {
-                    enabledByFileName != null -> resolveModEnabledByFileName(listOf(file.path), enabledByFileName)
+                    selection != null -> selection.enabled(listOf(file.path))
                     // 引擎已认识的文件以 isEnabled 为准，避免把已禁用项再扫进来
                     key in engineFileNames -> false
                     // 尚未进入引擎列表的新文件（进房同步落盘后的常见情况）

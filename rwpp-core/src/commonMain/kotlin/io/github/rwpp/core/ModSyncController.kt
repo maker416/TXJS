@@ -31,7 +31,8 @@ import io.github.rwpp.game.mod.KeepConnectedReload
 import io.github.rwpp.game.mod.Mod
 import io.github.rwpp.game.mod.ModPayload
 import io.github.rwpp.game.mod.ModLoadFailure
-import io.github.rwpp.game.mod.payloadDescriptor
+import io.github.rwpp.game.mod.findMatchingModSyncKeys
+import io.github.rwpp.game.mod.isEnabledModSetExact
 import io.github.rwpp.game.mod.preparePayload
 import io.github.rwpp.game.GameStartSafety
 import io.github.rwpp.AppContext
@@ -40,7 +41,7 @@ import java.io.IOException
 import io.github.rwpp.game.mod.ModManager
 import io.github.rwpp.game.mod.NetworkModCache
 import io.github.rwpp.game.mod.NetworkModDescriptor
-import io.github.rwpp.game.mod.selectModSyncFiles
+import io.github.rwpp.game.mod.ModSyncPhase
 import io.github.rwpp.gameVersion
 import io.github.rwpp.i18n.I18nType
 import io.github.rwpp.i18n.readI18n
@@ -882,7 +883,7 @@ object ModSyncController {
             val cache = appKoin.get<NetworkModCache>()
             val manager = appKoin.get<ModManager>()
             val allMods = manager.getAllMods()
-            val localMatches = findLocalMatchKeys(allMods, descriptors, cache)
+            val localMatches = findMatchingModSyncKeys(allMods, descriptors, cache, ::logHashFailure)
             val missing = descriptors.filter { it.cacheKey() !in localMatches }
             logger.info("[MODSYNC] in-room sync: required=${descriptors.size}, missing=${missing.size}")
 
@@ -1306,33 +1307,14 @@ object ModSyncController {
         manager: ModManager,
     ): Boolean {
         withContext(Dispatchers.Main.immediate) { UI.showNetworkDialog = false }
-        val allMods = manager.getAllMods()
-        val selectedFiles = selectModSyncFiles(allMods, descriptors, cache) { mod, error ->
-            logger.warn("[MODSYNC] failed to hash local mod '${mod.name}': ${error.message}")
-        }
-        allMods.forEach { mod ->
-            mod.isEnabled = java.io.File(mod.path).canonicalFile in selectedFiles
-        }
-        // 只启用内容匹配的唯一副本；完整路径避免同名旧版本/不同目录的同文件名误开。
-        // 新激活缓存尚未登记进引擎，扫描后由此表启用；其它游离文件默认禁用。
-        val enabledByFileName = allMods.associate { mod ->
-            java.io.File(mod.path).canonicalPath to mod.isEnabled
-        }.toMutableMap()
-        selectedFiles.forEach { file -> enabledByFileName[file.path] = true }
-        // 保连接重载：不停止引擎线程/不重建菜单场景（t.f() 会停主循环使网络保活泵停摆、
-        // 连接被超时断开；t.q() 会清空玩家数组摧毁房间状态；k.bo 置位会被网络 tick 直接断连）。
-        // 单位表重建后连接与房间不受影响，可继续聊天。
-        logger.info("[MODSYNC] calling modReloadKeepConnected ...")
-        manager.modReloadKeepConnected(enabledByFileName)
-        GameStartSafety.requireCanReload()
+        val exact = manager.reloadSyncedMods(descriptors, cache, ModSyncPhase.IN_ROOM, ::logHashFailure)
         if (cancellingReload) {
             if (!KeepConnectedReload.didVanillaFallback) {
                 manager.modReloadKeepConnectedVanillaOnly()
             }
             return false
         }
-        val matched = findLocalMatchKeys(manager.getAllMods(), descriptors, cache)
-        if (!descriptors.all { it.cacheKey() in matched }) {
+        if (!exact) {
             failInRoom(ConnectionFailure(
                 ConnectionFailureReason.MISSING_MODS,
                 ConnectionFailureStage.SYNC_APPLY,
@@ -1352,55 +1334,10 @@ object ModSyncController {
         mods: List<Mod>,
         descriptors: List<NetworkModDescriptor>,
         cache: NetworkModCache,
-    ): Boolean {
-        if (descriptors.isEmpty()) return true
-        val requiredByName = descriptors.associateBy { it.name }
-        val enabled = mods.filter { it.isEnabled }
-        if (enabled.size != descriptors.size) return false
-        if (enabled.map { it.name }.toSet() != requiredByName.keys) return false
-        return enabled.all { mod ->
-            val expected = requiredByName[mod.name] ?: return@all false
-            if (mod.isNetworkMod) {
-                cache.descriptorForManagedPath(mod.path)?.cacheKey() == expected.cacheKey()
-            } else {
-                runCatching {
-                    mod.payloadDescriptor() == expected
-                }.getOrElse {
-                    logger.warn("[MODSYNC] failed to hash enabled mod '${mod.name}': ${it.message}")
-                    false
-                }
-            }
-        }
-    }
+    ): Boolean = descriptors.isEmpty() || isEnabledModSetExact(mods, descriptors, cache, ::logHashFailure)
 
-    /**
-     * 返回本地已满足的 descriptor cacheKey 集合：验证过的网络缓存、哈希一致的本地网络模组、
-     * 或哈希一致的本地模组。身份永远是 name + payloadSize + sha256；同名不同内容不算命中。
-     */
-    private fun findLocalMatchKeys(
-        mods: List<Mod>,
-        descriptors: List<NetworkModDescriptor>,
-        cache: NetworkModCache,
-    ): Set<String> {
-        val targetKeys = descriptors.map { it.cacheKey() }.toSet()
-        val matches = mutableSetOf<String>()
-        descriptors.forEach { descriptor ->
-            if (cache.find(descriptor) != null) matches.add(descriptor.cacheKey())
-        }
-        val namesToHashes = descriptors.associateBy { it.name }
-        mods.forEach { mod ->
-            if (mod.isNetworkMod) {
-                val descriptor = cache.descriptorForManagedPath(mod.path)
-                if (descriptor != null && descriptor.cacheKey() in targetKeys) matches.add(descriptor.cacheKey())
-            } else {
-                val expected = namesToHashes[mod.name] ?: return@forEach
-                runCatching {
-                    val descriptor = mod.payloadDescriptor()
-                    if (descriptor.cacheKey() in targetKeys && descriptor == expected) matches.add(descriptor.cacheKey())
-                }.onFailure { logger.warn("[MODSYNC] failed to hash local mod '${mod.name}': ${it.message}") }
-            }
-        }
-        return matches
+    private fun logHashFailure(mod: Mod, error: Exception) {
+        logger.warn("[MODSYNC] failed to hash local mod '${mod.name}': ${error.message}")
     }
 
     private val transferRoot by lazy {

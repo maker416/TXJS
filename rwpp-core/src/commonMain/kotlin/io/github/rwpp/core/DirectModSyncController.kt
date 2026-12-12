@@ -20,8 +20,7 @@ import io.github.rwpp.game.mod.ModManager
 import io.github.rwpp.game.mod.NetworkModCache
 import io.github.rwpp.game.mod.NetworkModDescriptor
 import io.github.rwpp.game.mod.findMatchingModSyncKeys
-import io.github.rwpp.game.mod.isEnabledModSetExact
-import io.github.rwpp.game.mod.selectModSyncFiles
+import io.github.rwpp.game.mod.ModSyncPhase
 import io.github.rwpp.i18n.I18nType
 import io.github.rwpp.i18n.readI18n
 import io.github.rwpp.logger
@@ -39,7 +38,6 @@ import io.github.rwpp.net.sync.direct.DirectModSyncClient
 import io.github.rwpp.net.sync.direct.DirectModSyncTransport
 import io.github.rwpp.net.sync.direct.DirectModSyncUnsupportedException
 import io.github.rwpp.net.sync.direct.validateManifest
-import java.io.File
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -93,20 +91,10 @@ private object DefaultDirectModSyncEnvironment : DirectModSyncEnvironment {
 
     override suspend fun applyMods(descriptors: List<NetworkModDescriptor>) {
         val manager = appKoin.get<ModManager>()
-        val allMods = manager.getAllMods()
-        val selectedFiles = selectModSyncFiles(allMods, descriptors, cache) { mod, error ->
+        val exact = manager.reloadSyncedMods(descriptors, cache, ModSyncPhase.BEFORE_JOIN) { mod, error ->
             logger.warn("[MODSYNC-DIRECT] failed to hash local mod '${mod.name}': ${error.message}")
         }
-        // 只提交目标选择。平台重载在实际解析前应用；排队超时或取消时不能提前改坏当前开关。
-        val enabledByFileName = allMods.associate {
-            val file = File(it.path).canonicalFile
-            file.path to (file in selectedFiles)
-        }.toMutableMap()
-        selectedFiles.forEach { enabledByFileName[it.path] = true }
-        // 此时尚无游戏连接：使用普通重载，绝不能改成房内保连接重载。
-        manager.modReload(forceImmediate = true, enabledByFileName = enabledByFileName)
-        GameStartSafety.requireCanReload()
-        if (!isEnabledModSetExact(manager.getAllMods(), descriptors, cache)) {
+        if (!exact) {
             throw DirectSyncFailure(ConnectionFailure(
                 ConnectionFailureReason.MISSING_MODS,
                 ConnectionFailureStage.SYNC_APPLY,

@@ -44,6 +44,18 @@ class DesktopModLoadSafetyInjectionTest {
 
     @Test fun generatedBudgetAndRecoveryHooksApplyToTheRealEngine() {
         val root = Toml.decodeFromString(RootInfo.serializer(), File("build/generated/config.toml").readText())
+        val disabled = root.redirectFieldReadInfos.single { it.fieldName == "loadDisabledModData" }
+        val abort = root.injectInfos.single { it.path.endsWith(".abortCustomModLoadIfRequested") }
+        assertEquals(abort.className, disabled.className)
+        assertEquals(abort.methodDesc, disabled.methodDesc)
+        assertEquals("io.github.rwpp.desktop.impl.inject.CustomUnitLoadInject", disabled.hookClassName)
+        assertEquals("loadDisabledModData", disabled.hookMethod)
+        val discard = root.injectInfos.single { it.path.endsWith(".releaseDiscardedSceneReferences") }
+        assertEquals("com.corrodinggames.rts.game.i", discard.className)
+        assertEquals("g", discard.methodName)
+        assertEquals("()V", discard.methodDesc)
+        assertEquals(io.github.rwpp.inject.InjectMode.InsertAfter, discard.injectMode)
+        assertTrue(discard.hasReceiver && discard.returnClassIsVoid)
         val names = listOf("checkUnitLoadBudget", "stopWrappedMemoryFailure", "checkExpressionBudget", "preserveSelectionDuringRecovery", "parseDeepSelect")
         val hooks = root.injectInfos.filter { hook -> names.any { hook.path.endsWith(".$it") } }
         assertEquals(5, hooks.size)
@@ -60,7 +72,7 @@ class DesktopModLoadSafetyInjectionTest {
             GameLibraries.includes.add(GameLibraries.`game-lib`)
             GameLibraries.defClassPool.appendClassPath(File("../lib/android.jar").absolutePath)
             GameLibraries.`game-lib`.load(File("../lib/game-lib.jar"))
-            hooks.groupBy { it.className }.forEach { (name, group) ->
+            (hooks + discard).groupBy { it.className }.forEach { (name, group) ->
                 group.forEach { hook ->
                     InjectApi.injectMethod(hook.className, hook.hasReceiver, hook.methodName, hook.methodDesc,
                         hook.injectMode, hook.path, hook.returnClassIsVoid, hook.pathType)

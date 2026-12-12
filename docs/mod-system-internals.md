@@ -125,24 +125,41 @@ for (i.b mod : e) { mod.f = true; }  // 全部设为禁用
 - `a()` 返回：启用（`f==false`）且正常（`B==false`）的模组数
 - `b()` 返回：启用（`f==false`）且有错误（`P!=null`）的模组数
 
-## 4. 完整重载流程（`runReloadCore`）
+## 4. 统一的重载流程
 
-```
-RWPP ModManagerImpl.runReloadCore():
+`rwpp-core` 的 `BaseModManagerImpl.executeLocked` 是两端的重载入口。业务层只提交目标，不在获得重载锁前修改引擎开关。两端 `ModManagerImpl` 保留原版引擎调用、线程与资源释放适配，不能绕过共享流程另调 `a(false,false)`。
 
-1. bW.d()               ← 保存当前所有模组状态到 modSettings 字符串
-2. bN.save()            ← 持久化到磁盘
-3. t.bo = true          ← 设置标志
-4. t.f()                ← 只停止线程并清理当前场景，不扫描模组
-5. 激活 RWPP 本次重载的文件名→启用状态映射
-6. bW.a(false, false)   ← 扫描并重建单位定义注册表
-     a. 调用 j()/k() 扫描 units/，创建新模组对象
-     b. j()/k() 的 InsertAfter 注入立即应用 RWPP 状态映射
-     c. ag.e()/ag.h() 只解析此时 f==false 的模组
-7. 关闭本次状态映射并保存扫描后的 modSettings
-8. t.bo = false
-9. t.q()                ← 后处理
-```
+1. 固定选择快照，互斥重载、扫描和删除（同步从选源和工作副本激活到最终校验共用这把锁，网络下载不占锁），检查 `GameStartSafety`，使上一轮游玩统计和 PC 加载快照失效。
+2. 在原生线程记录实际单位池 `custom.l.c` 的模组来源和已启用路径，只留路径，不跨轮保存旧单位引用。`ModReloadPlan` 决定是否先卸载。
+3. **纯禁用、纯新增、相同选择、全部关闭**通常只解析一次。旧单位池非空且要移除旧来源并加载新来源，或者切换网游档案且有明确的新启用目标时，先按全禁用解析一次，确认已无模组单位，再清理旧资源。这样在读取新内容前就能释放旧资源，代价是多一次原版解析。中间阶段不切换全局档案、不保存全禁用、不采集 PC 目标快照、不重建菜单。
+4. 每次原生解析均在 `ModReloadSelection.during` 内同步完成。扫描后、单位解析前应用目标，受控重载忽略原版 `loadDisabledModData`，**不改持久设置**。`null` 表示没有显式选择，空表表示全部关闭。最终选择经核验才保存；网游档案和临时恢复不覆盖普通配置。
+5. 完成重建后清理未使用的图片、音效和本轮退役归档。依场景刷新地图或握手状态，成功后才发布加载快照。异常路径也要恢复线程局部状态、闸门、提示与互斥锁。失败保护见[资源加载安全](mod-load-safety.md)。
+
+### 资源释放和观测
+
+- 仅在原版 `game.i.g()` 确实销毁场景后，两端才清掉 HUD 上次选中的单位（音乐线程也会读取）、旧战报、AI 临时动作与查询列表、路径点查询器 `custom.a.a.b.w` 的命中单位和随机候选、上屏双缓冲的全部旧引用。原版快速清空只重置长度，数组尾部仍能保留整张单位引用图。房内保连接解析不主动销毁场景。
+- 原版明确丢弃特效时，`EffectLimitInject.beforeEffectClear(false)` 解除全部槽位的挂载对象并恢复默认模板，包括已经死亡的特效。默认和无限上限都要清理；`keep=true` 完整保留。容量、活动计数和死亡回调仍由原版管理。
+- 原版资源类型按名称复用，停用后仍可能持有图标。解析成功后只移除停用类型的图标引用，不删除类型；活动类型与其他单位仍在使用的共享图标继续受保护。
+- `ModResourceCacheSweeper` 保护仍被使用的共享资源。PC 在主 GL 上下文释放 Slick 贴图和音效，房内每轮解析在共享 GL 上下文摘除缓存后交还主线程释放。Android 不主动 `Bitmap.recycle()`，音效通过 `SoundPool` 卸载。可继续的单人场景做纯美术刷新时不清场、不主动销毁旧场景贴图。
+- 仅对旧来源减去仍启用来源的 `.rwmod` 做 ZIP 逐出。按物理文件而非文件名匹配别名，在缓存锁内复核句柄身份，再由原版延迟约 1.5 秒关闭。不会删除本地包或网络下载缓存；列表元数据保留，未来扫描仍可能重新打开归档。
+- `[MODRELOAD]` 记录阶段、单位/图片/声音/ZIP 缓存数量和逐出句柄数；`[MODMEM]` 记录采样堆峰值，`[MODCACHE]` 记录具体清理。数量下降不等于进程工作集或显存立即归零，不用强制 GC 判断成功。
+- 判断残留要分三步：先核对单位表、图片/音效缓存和延迟关闭后的归档；再在菜单正常运行时连续启停，观察旧对象弱引用与下一轮内存峰值；最后单独抓堆检查从 GC Root 出发的强引用路径（排除 `Reference.referent`）。先做不带 `-g` 的 `am dumpheap`，再用 `am dumpheap -g` 做回收对照，不能把后者当成用户点击重载后的自然内存。注册表为空不保证旧对象已经不可达，弱引用尚未归零也不一定是泄漏。
+- 回归：`ModReloadPlanTest`、`ModReloadLifecycleTest`、`AndroidDiscardedSceneTest`、两端的 `ModSourceCacheTest`、`ModResourceCacheTest` 和 `EffectLimitInjectionTest`。指定完整桌面游戏目录后可运行 `./gradlew -Drwpp.heap.integrationGameRoot=<目录> :rwpp-mod-heap-tool:test --tests '*DesktopExpansionRuntimeWindowTest' --tests '*ModReloadRetentionIntegrationTest'`。离屏测试使用真实桌面核心和 GL/音频，不能替代 Android 真机及在线保活测试。
+
+#### Android 模拟器对照（2026-12-12）
+
+MuMu，Android 15 x86_64，4 核、4 GiB，应用 Java 堆上限 512 MiB。使用隔离 Debug 包和真实引擎，菜单主循环正常运行。每个版本在同一进程中执行 31 次本地重载、8 次跨入口切换、7 次大包重载（基线和三轮启停）。Direct、房内和网游使用本地测试数据，验证的是重载、档案隔离和恢复，不包含真实登录、传输或远端保活。另在模组管理页实际切换并重载，模组单位数为 0 → 32 → 0。
+
+大包约 89.5 MiB，含 1,280 个模组单位。两组均使用统一重载流程，比较补充场景引用与资源图标清理前后。Java 堆是加载检查点采样，RSS 是 `dumpsys meminfo` 轮询值，均非连续测量的绝对峰值。
+
+| 指标 | 补充清理前 | 补充清理后 |
+| --- | ---: | ---: |
+| 三次加载 Java 堆采样峰值（MiB） | 214.9 / 381.5 / 512.0 | 209.6 / 371.3 / 258.7 |
+| 大包阶段最高采样 RSS（MiB） | 2,634.9 | 1,955.2 |
+| 最后一次禁用后，单独 GC 诊断的存活弱引用数（单位 / 按归档路径跟踪的图片 / 音效） | 1,263 / 4,948 / 708 | 0 / 0 / 0 |
+| 同一诊断点 Java 堆 / 原生堆已分配（MiB） | 134.1 / 717.0 | 20.9 / 99.0 |
+
+补充清理后，每次禁用约 2.15 秒时，模组单位、模组图片/音效缓存和归档句柄都为 0，各轮移除 5,457 个图片键、710 个音效键。**第一轮仍有 1,263 个旧单位定义存活到第二轮加载后**，第二、三次禁用采样时跟踪的弱引用已全部清空。最后一次禁用后先抓不带 `-g` 的堆快照，发现 1,191 个尚未回收的旧定义，未找到强引用路径；随后独立 `-g` 诊断时已为 0。不能据此保证所有模组每轮都立即释放，也不要在产品重载流程中强制 GC。
 
 ### 4.1 为什么新模组被自动加载
 
@@ -159,10 +176,13 @@ RWPP ModManagerImpl.runReloadCore():
 
 | RWPP 接口 | 引擎调用 | 说明 |
 |-----------|---------|------|
-| `modReload()` | 保存 → `t.f()` → 受控 `a(false,false)` → `t.q()` | 停止当前场景后全量重载 |
-| `modSaveChange()` | 保存 → 受控 `a(false,false)` → 再保存 | 应用状态并重建单位定义 |
-| `modUpdate()` | `k()` | 保存 SAF 链接 |
-| `getAllMods()` | 读 `bW.e` 列表 | 返回所有模组 |
+| `applyModSelection()` | 普通重载，最终校验后提交选择 | 模组管理页；唯一允许提交临时恢复选择的入口 |
+| `modReload()` | 清场 → 受控重建 → 恢复场景 | 离线、开房前、Direct 加入前；PC 必须持有主 GL |
+| `applyContentProfile()` | 切换来源隔离，按需同时刷新美术 | 网游进入、切换与还原 |
+| `modReloadKeepConnected()` | 只重建单位表，不停网络 | 房内同步，取消时走原版回落 |
+| `modSaveChange()` / `modReregister()` | 使用相同的受控解析及清理 | 兼容入口，PC 已联网时 `modSaveChange` 只保存 |
+| `modUpdate()` | 沿用平台扫描入口，不重建单位 | 不触发资源清理 |
+| `getAllMods()` | 读取引擎的模组登记表 | 包括禁用项 |
 
 ## 6. 解决方案
 
@@ -178,11 +198,11 @@ RWPP ModManagerImpl.runReloadCore():
 
 **`scanUnloadedMods(existing)`** — 扫描 `modDir` 中的 `.rwmod` 文件，过滤掉引擎已扫描的（按文件名匹配），返回 `UnloadedMod` 列表（默认禁用）。
 
-**`ModReloadSelection` + `ModManagerInject`** — `modReload/modSaveChange` 激活完整 UI 状态；
+**`ModReloadSelection` + `ModManagerInject`** — `applyModSelection` 激活完整 UI 状态；
 Android 在 `i.a.j()`、Desktop 在 `i.a.k()` 返回后注入，将状态写入本次扫描产生的全部
 模组对象。该时点位于单位解析之前。
 
-**`loadedEnabledFileNames`** — Mods 页面记录最近一次成功重载时真正启用的文件名。
+**`loadedEnabledPaths`** — Mods 页面按规范路径记录最近一次成功重载时真正启用的来源。
 若用户打开了不在集合中的模组，“应用”只提示“已启用但尚未加载”，要求先点“重载”。
 
 ```
@@ -196,16 +216,16 @@ Android 在 `i.a.j()`、Desktop 在 `i.a.k()` 返回后注入，将状态写入�
 
 点击重载：
   knownStates 记录所有模组状态（含 UnloadedMod: false）
-  modReload() → a(false,false) 内部 j()/k() 扫描
+  applyModSelection() → a(false,false) 内部 j()/k() 扫描
   j()/k() InsertAfter → 对新旧对象应用 knownStates
   ag.e()/ag.h() → 只解析启用模组
   getAllMods() + scanUnloadedMods() → 引擎已包含该模组，scanUnloadedMods 返回空
-  → UI 记录本次真正启用的文件名
+  → UI 记录本次真正启用的规范路径
 
 点击应用：
-  若存在 isEnabled=true 且不在 loadedEnabledFileNames 中的模组 → 提示先重载
+  若存在 isEnabled=true 且不在 loadedEnabledPaths 中的模组 → 提示先重载
   若只是导入了默认禁用模组且没有已加载模组被禁用 → 直接退出，不调用引擎
-  否则 modSaveChange(knownStates) → 扫描后注入同样保证禁用新文件不被加载
+  若禁用或删除了已加载模组 → 提示先重载；删除后退出也会经统一入口重建
 ```
 
 ### 涉及的类与方法
@@ -214,7 +234,7 @@ Android 在 `i.a.j()`、Desktop 在 `i.a.k()` 返回后注入，将状态写入�
 |------|------|
 | `UnloadedMod` | 纯文件级 `Mod` 实现，不依赖引擎，默认 `isEnabled=false` |
 | `scanUnloadedMods()` | 扫描 `modDir` 按文件名匹配，返回未被引擎加载的 `.rwmod` |
-| `ModReloadSelection` | 一次受控扫描期间共享文件名启用状态 |
+| `ModReloadSelection` | 一次受控扫描期间按完整路径优先匹配开关 |
 | 平台 `ModManagerInject` | 在 Android `j()` / Desktop `k()` 扫描后应用状态 |
 | `ModsView.mods` 初始化 | `getAllMods() + scanUnloadedMods()` 合并 |
 | `ModsView.reloadMods()` | 传入 `knownStates`，成功后更新已加载集合 |
@@ -235,28 +255,11 @@ Android 在 `i.a.j()`、Desktop 在 `i.a.k()` 返回后注入，将状态写入�
 
 ### 7.2 OOM 防线（`UI.modReloadMemoryExhausted`）
 
-重载是全量重建单位注册表：解析期间旧表保持引用直到最后才替换（双倍瞬时峰值），且引擎把
-每个单位的 OOM 包装成 RuntimeException 记入模组错误后继续——一次 OOM 后堆已被部分解析
-结果占满，同一进程内反复重载必然在未被包装的路径抛出 OOM 而崩溃。
+原版会在单位解析期间继续持有旧模板。两阶段重载减少新旧模组同时存活的机会，但无法保证任意组合都能装入内存。`ModLoadSafety` 识别直接或包装的 OOM，记录失败并抛出 `ModLoadFailure`。`GameStartSafety` 锁定本进程后续加载与开局，不刷新地图、不上报同步成功，也不在损坏的单位表上再做取消回落。检查点不强制 GC；重启恢复见[资源加载安全](mod-load-safety.md)。
 
-因此引入全局防线（只保证不闪退 + 指名元凶，不做任何重启引导）：
+### 7.3 同步重载使用同一份清单规则
 
-- 平台 `runReloadCore()` 外层 `try/catch (OutOfMemoryError)`：置位
-  `UI.modReloadMemoryExhausted` 并吞掉异常（不再让游戏线程因未捕获 OOM 崩溃）；
-  重载前记录堆占用日志并 `System.gc()`。
-- `ModsView`：重载返回的失败列表中任一错误消息含 `OutOfMemoryError` 时同样置位；
-  这些错误消息的归属模组即 OOM 元凶（首个撞 OOM 的是肇事者，其余多为连带失败），
-  对话框直接列出名单（`mod.memoryExhaustedMessage`）；罕见的未包装外层 OOM 无名单，
-  退化为 `mod.memoryExhaustedMessageUnknown` 通用文案。
-- 标志置位后"重载"与删除后的退出重载被拦截，重弹元凶对话框。标志不自动复位，
-  进程重启自然清除（有意保守）。
-
-### 7.3 同步重载必须传完整 `enabledByFileName`
-
-`ModSyncController.finalizeModSync` 构造"全部引擎模组（按房间清单匹配）+ 本次新激活的
-同步缓存文件（显式启用）"的完整状态表传给 `modReload`。传 null 时磁盘上未登记的游离
-文件（陈旧 `.network.rwmod`、导入后从未重载的模组）会被引擎默认启用，破坏与房主清单的
-严格一致。
+Direct 加入前与普通房间内同步都调用 `reloadSyncedMods`。`selectModSyncFiles` 按名称、大小、SHA-256 选择来源，`modSyncSelection` 构造覆盖已登记项和本次新激活文件的完整路径表。`BEFORE_JOIN` 使用普通重载；`IN_ROOM` 使用保连接重载。重载后用 `isEnabledModSetExact` 验证实际启用的集合，不接受只命中下载缓存、禁用副本、仍启用错误版本或已启用项有加载错误的情况。
 
 ## 8. 模组元数据轻量读取
 
@@ -328,14 +331,14 @@ ModName1|/path/to/mod1.rwmod|enabled,ModName2|/path/to/mod2.rwmod|disabled
 
 ## 11. 连接态重载红线与保连接重载（`modReloadKeepConnected`）
 
-进房后同步的「应用」阶段需要在**保持联机连接**的前提下重载模组。已连接在房时禁止走 `modReload`/`runReloadCore`（Android `t.f()`/`t.q()`、桌面 `B.e()`/`B.x()`）：
+进房后同步的「应用」阶段需要在**保持联机连接**的前提下重载模组。已连接在房时禁止走普通 `modReload`（Android `t.f()`/`t.q()`、桌面 `B.e()`/`B.x()`）：
 
 - **`t.f()` 停游戏主循环** → 网络保活泵停摆：网络引擎的 `l()`（超时检测）与 `a(float)`（网络 tick）由主循环每帧驱动（Android `i.a(float,int)` 内 `bU.l()`/`bU.a(float)`，桌面 `i.b(float,int)` 内 `bX.a(float)`），主循环一停，对端计时器超时断开连接（`ae.C=false`）。此后 `ae.k(msg)` 发送聊天退化为 `a(null, -1, null, msg)` 本地回显——消息只有文本没有名字，且根本不出网。
 - **`k.bo=true`（重载标志）被网络 tick 读到会直接 `b("queDisconnect")` 断连**（`ae.a(float)` 内）。
 - **`t.q()` 重建菜单态**：清空并重建玩家数组（`p.b(10,true)` + 新 Player 对象 + 重设本地玩家）、加载菜单背景图——房间状态被直接摧毁。
-- **禁止把 `bW.a()` 投进主循环**：Android `Game.post` 在 `i.b(float)` InsertBefore **同步 invoke**。重模组单位解析可达数十秒，整段主循环（含网络泵）被堵住，效果与停主循环相同。Mods 页 / 开房 Loading 的 `modReload`/`runReloadCore` 仍可走 `game.post`；房内同步不得。
+- **禁止把 `bW.a()` 投进主循环**：Android `Game.post` 在 `i.b(float)` InsertBefore **同步 invoke**。重模组单位解析可达数十秒，整段主循环（含网络泵）被堵住，效果与停主循环相同。Mods 页普通重载可走 `game.post`，开房前仍按平台约定执行；房内同步不得。
 
-保连接重载只做「`bW.d()` 保存 → `bN.save()` → `ModReloadSelection` → `bW.a(false,false)` 重建单位注册表 → 再保存」（先例：`modSaveChange` 本就不拆引擎），在**当前协程线程**执行解析（不再 `game.post`）。置位 `KeepConnectedReload` 期间：
+保连接重载共用第 4 节的重建流程，在 **IO 工作线程**解析，不清场，不重建菜单，两个解析阶段之间也不解除网络闸门。置位 `KeepConnectedReload` 期间：
 
 - Android `BaseEngineInject.onMainLoop`（`a(float,int)`）、桌面 `GameInject.onMainLoop`（`b(float,int)`）只泵网络并 `InterruptResult` 跳过原方法体（避免单位 tick 与注册表重建打架）。
 - 看门狗线程 `rwpp-modsync-net-watchdog`：若超过约 50ms 主循环未 `markGameTick`（GameView 暂停等），补调同一对网络方法；与主循环用 `lastGameTickAt` 互斥，避免双泵。

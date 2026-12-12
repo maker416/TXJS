@@ -30,6 +30,24 @@ import kotlin.test.*
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class, manifest = Config.NONE)
 class AndroidModSourceCacheTest {
+    @Test fun retiringSourceLeavesEnabledNamesakeOpenAndCanReloadOriginalArchive() = fixture { root ->
+        val file = File(root, "demo.rwmod")
+        val neighbour = File(root, "other/demo.rwmod").apply { requireNotNull(parentFile).mkdirs() }
+        writeZip(file, "root", "retired")
+        writeZip(neighbour, "root", "active")
+        assertEquals("retired", read(file))
+        assertEquals("active", read(neighbour))
+        val original = assertNotNull(zipCache[file.path])
+        val other = assertNotNull(zipCache[neighbour.path])
+        val cache = cache(root)
+        assertEquals(1, cache.releaseRetired(setOf(file.canonicalFile)))
+        assertFalse(file.path in zipCache)
+        assertSame(other, zipCache[neighbour.path])
+        assertEquals("active", read(neighbour))
+        assertEquals("retired", read(file))
+        assertNotSame(original, zipCache[file.path])
+    }
+
     @Test fun replacementReopensRealZipAndRebuildsRegistrationBeforeLoading() = fixture { root ->
         val file = File(root, "same.rwmod")
         writeZip(file, "old-root", "broken")
