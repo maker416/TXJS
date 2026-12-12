@@ -6,6 +6,7 @@
  */
 
 import io.github.rwpp.game.AnonymousPlayerNames
+import io.github.rwpp.game.ConnectingPlayer
 import io.github.rwpp.game.GameRoom
 import io.github.rwpp.game.Player
 import java.lang.reflect.Proxy
@@ -48,6 +49,69 @@ class AnonymousPlayerNamesTest {
     }
 
     @Test
+    fun namedAnnouncementsMaskVictimsAndKillersButHumanChatStaysVerbatim() {
+        val room = stub<GameRoom>()
+        val self = player("Self", 0)
+        val first = player("测试蓝队", 1)
+        val second = player("测试红队", 2)
+        val bot = player("AI - Hard", 3, ai = true)
+        AnonymousPlayerNames.begin(room)
+        AnonymousPlayerNames.observe(room, listOf(self, first, second, bot), self)
+
+        val message = "测试红队 离开了对局（可能已断线）。"
+        val masked = "匿名玩家2 离开了对局（可能已断线）。"
+        assertEquals(masked, AnonymousPlayerNames.displayChatBody("系统", message))
+        assertEquals(masked, AnonymousPlayerNames.displayChatBody(null, message))
+        assertEquals("匿名玩家1击杀了匿名玩家2，Self 获胜", AnonymousPlayerNames.displayChatBody(
+            "AI - Hard", "测试蓝队击杀了测试红队，Self 获胜"))
+        assertEquals(message, AnonymousPlayerNames.displayChatBody(first.name, message))
+        assertEquals(message, AnonymousPlayerNames.displayChatBody(self.name, message))
+        assertEquals("匿名玩家: $masked", AnonymousPlayerNames.displayChatLine("系统: $message"))
+        assertEquals("匿名玩家1: $message", AnonymousPlayerNames.displayChatLine("测试蓝队: $message"))
+        assertEquals("测试红队", second.name)
+    }
+
+    @Test
+    fun lateAnnouncementsKeepTheDepartedAliasUntilTheSessionEnds() {
+        val room = stub<GameRoom>()
+        val self = player("Self", 0)
+        val former = player("Ada", 1)
+        val replacement = player("Ada2", 1)
+        AnonymousPlayerNames.begin(room)
+        AnonymousPlayerNames.observe(room, listOf(self, former), self)
+        AnonymousPlayerNames.observe(room, listOf(self, replacement), self)
+
+        assertEquals("匿名玩家1", AnonymousPlayerNames.displayName("Ada", 1))
+        assertEquals("匿名玩家2", AnonymousPlayerNames.displayName("Ada2", 1))
+        assertEquals("player '匿名玩家1' disconnected (Team B)",
+            AnonymousPlayerNames.displayChatBody("", "player 'Ada' disconnected (Team B)"))
+        val defeat = "Ada was defeated by Ada2"
+        assertEquals("匿名玩家1 was defeated by 匿名玩家2", AnonymousPlayerNames.displayChatBody("Server", defeat))
+        AnonymousPlayerNames.clear()
+        assertEquals(defeat, AnonymousPlayerNames.displayChatBody("Server", defeat))
+        assertEquals("Ada: $defeat", AnonymousPlayerNames.displayChatLine("Ada: $defeat"))
+        AnonymousPlayerNames.begin(room)
+        AnonymousPlayerNames.observe(room, listOf(self), self)
+        assertEquals(defeat, AnonymousPlayerNames.displayText(defeat))
+    }
+
+    @Test
+    fun lateLocalSlotConfirmationRestoresSelfWithoutChangingOtherAliases() {
+        val room = stub<GameRoom>()
+        val other = player("蓝队", 0)
+        val self = player("蓝队: 队长", 1)
+        val roster = listOf(other, self)
+        AnonymousPlayerNames.begin(room)
+        AnonymousPlayerNames.observe(room, roster, ConnectingPlayer)
+        assertEquals("匿名玩家2", AnonymousPlayerNames.displayName(self.name))
+        AnonymousPlayerNames.observe(room, roster, self)
+
+        assertEquals(self.name, AnonymousPlayerNames.displayName(self.name))
+        assertEquals("蓝队: 队长 击败了 匿名玩家1", AnonymousPlayerNames.displayText("蓝队: 队长 击败了 蓝队"))
+        assertEquals("蓝队: 队长: 蓝队", AnonymousPlayerNames.displayChatLine("蓝队: 队长: 蓝队"))
+    }
+
+    @Test
     fun duplicateNamesAreResolvedBySlotAndARegularSessionUsesOriginalNames() {
         val room = stub<GameRoom>()
         val self = player("Same", 2)
@@ -65,11 +129,11 @@ class AnonymousPlayerNamesTest {
         assertEquals("Same", AnonymousPlayerNames.displayName(other))
     }
 
-    private fun player(name: String, slot: Int): Player = stub { method ->
+    private fun player(name: String, slot: Int, ai: Boolean = false): Player = stub { method ->
         when (method) {
             "getName" -> name
             "getSpawnPoint" -> slot
-            "isAI" -> false
+            "isAI" -> ai
             else -> error(method)
         }
     }

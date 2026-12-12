@@ -23,6 +23,7 @@ import io.github.rwpp.inject.Inject
 import io.github.rwpp.inject.InjectClass
 import io.github.rwpp.inject.InjectMode
 import io.github.rwpp.inject.InterruptResult
+import io.github.rwpp.inject.RedirectFieldRead
 import io.github.rwpp.inject.RedirectMethod
 import io.github.rwpp.net.Client
 import io.github.rwpp.net.InternalPacketType
@@ -36,6 +37,9 @@ import java.io.IOException
 
 @InjectClass(ad::class)
 object NetworkInject {
+    @RedirectFieldRead("H", "()V", GAME_PLAYER, "v")
+    @JvmStatic fun displayPlayerListName(owner: Any): String? = nativeDisplayName(owner)
+
     /** 沿用原版 preregistration query，不把短期租约写进连接地址或 relay UUID。 */
     @Inject("a", InjectMode.InsertBefore, "(Ljava/net/Socket;)Z")
     fun ad.applyDirectReservationCredential(socket: java.net.Socket): Any {

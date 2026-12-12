@@ -116,7 +116,7 @@ object NetInject {
                 if (Build.VERSION.SDK_INT >= 11) {
                     val builder: Notification.Builder = Notification.Builder(t.al)
                     builder.setContentTitle("Rusted Warfare Multiplayer")
-                    builder.setContentText("${AnonymousPlayerNames.displayName(arg1)}: $arg2")
+                    builder.setContentText("$arg1: ${AnonymousPlayerNames.displayChatLine(arg2)}")
                     builder.setSmallIcon(multiplayerNotificationIcon(t.al))
                     builder.setContentIntent(activity)
                     builder.setOngoing(false)

@@ -58,7 +58,7 @@ private fun NativeChatFields.displaySender(): String? =
     chatSender?.let { AnonymousPlayerNames.displayName(it, chatSlot) }
 
 private fun displayBody(sender: String?, body: String?): String? =
-    if (sender.isNullOrEmpty()) body?.let(AnonymousPlayerNames::displayText) else body
+    body?.let { AnonymousPlayerNames.displayChatBody(sender, it) }
 
 // Native HUD rendering reads the stored text. Mask the reads so the raw log remains available to the engine.
 @InjectClassByString("com.corrodinggames.rts.gameFramework.f.o")

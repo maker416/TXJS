@@ -209,7 +209,7 @@ object UI : Initialization, IUserInterface {
                     }
 
                     withStyle(style = SpanStyle(color = Color.White)) {
-                        append(if (sender.isBlank()) AnonymousPlayerNames.displayText(message) else message)
+                        append(AnonymousPlayerNames.displayChatBody(sender, message))
                     }
 
                     append("\n")

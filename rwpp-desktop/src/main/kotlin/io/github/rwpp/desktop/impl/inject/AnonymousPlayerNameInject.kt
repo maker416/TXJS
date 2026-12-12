@@ -47,10 +47,7 @@ object ChatPlayerNameInject {
     @RedirectFieldRead("a", "(FI)I", CHAT_ROW, "b")
     @JvmStatic fun displaySystemChat(owner: Any): String? {
         val row = owner as ChatRowAccess
-        val text = row.nativeMessage
-        return if (AnonymousPlayerNames.enabled && row.nativeSender.isNullOrBlank()) {
-            text?.let(AnonymousPlayerNames::displayText)
-        } else text
+        return row.nativeMessage?.let { AnonymousPlayerNames.displayChatBody(row.nativeSender, it) }
     }
 }
 

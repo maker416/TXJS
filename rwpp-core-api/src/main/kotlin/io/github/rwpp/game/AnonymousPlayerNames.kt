@@ -11,13 +11,16 @@ package io.github.rwpp.game
 object AnonymousPlayerNames {
     private const val placeholder = "匿名玩家"
 
-    private data class Member(val player: Player, val name: String, val slot: Int, val number: Int) {
+    private data class Member(val player: Player, val name: String, val slot: Int, val number: Int, val isAI: Boolean) {
         val displayName: String get() = if (number == 0 || name.isBlank()) name else placeholder + number
     }
 
     private class Session(val room: GameRoom, val includeName: (String) -> Boolean) {
         var members = emptyList<Member>()
         var nextNumber = 1
+
+        // 退场播报可能晚于名单更新。本局只保留离开者的昵称和显示名，不持有其引擎对象。
+        val aliases = mutableMapOf<String, String>()
         var namePattern: Regex? = null
     }
 
@@ -53,23 +56,28 @@ object AnonymousPlayerNames {
             val name = player.name
             val slot = player.spawnPoint
             val candidates = previousByName[name].orEmpty().filter { it.number != 0 }
-            val previous = if (!player.isAI && currentNameCounts[name] == 1 && candidates.size == 1) {
+            val isAI = player.isAI
+            val previous = if (!isAI && currentNameCounts[name] == 1 && candidates.size == 1) {
                 candidates.single()
             } else {
                 candidates.firstOrNull { it.slot == slot }
             }
             val number = if (player === localPlayer) 0 else previous?.number ?: active.nextNumber++
-            Member(player, name, slot, number)
+            Member(player, name, slot, number, isAI)
         }
         if (active.members == members) return
         active.members = members
-        val names = members.filter { it.number != 0 && it.name.isNotBlank() }
-            .map { it.name }.distinct().sortedByDescending { it.length }
+        val previousSize = active.aliases.size
+        for (member in members) {
+            // 本机席位有时在首次名单之后才确认，此时要将之前的临时编号更新为自己的昵称。
+            if (member.name.isBlank()) continue
+            active.aliases[member.name] = if (currentNameCounts[member.name] == 1) member.displayName else placeholder
+        }
+        if (active.aliases.size == previousSize) return
         // CJK sentences often place a player name next to another word without whitespace.
         val wordCharacter = "[\\p{L}\\p{N}_&&[^\\u3040-\\u30ff\\u3400-\\u9fff\\uac00-\\ud7af]]"
-        active.namePattern = names.takeIf { it.isNotEmpty() }?.joinToString("|") { Regex.escape(it) }?.let {
-            Regex("(?<!$wordCharacter)(?:$it)(?!$wordCharacter)")
-        }
+        val names = active.aliases.keys.sortedByDescending { it.length }.joinToString("|") { Regex.escape(it) }
+        active.namePattern = Regex("(?<!$wordCharacter)(?:$names)(?!$wordCharacter)")
     }
 
     @Synchronized
@@ -94,18 +102,37 @@ object AnonymousPlayerNames {
     fun displayName(rawName: String): String =
         session?.let { findDisplayName(it, rawName, null) } ?: rawName
 
-    /** Only use this on generated messages. Chat written by players is shown verbatim. */
+    /** 服务器播报也可能带署名。只有名单中的真人玩家发言才原样显示正文。 */
     @Synchronized
-    fun displayText(text: String): String {
-        val active = session ?: return text
-        return active.namePattern?.replace(text) { findDisplayName(active, it.value, null) } ?: text
+    fun displayChatBody(sender: String?, body: String): String {
+        val active = session ?: return body
+        if (!sender.isNullOrBlank() && active.members.any { it.name == sender && !it.isAI }) return body
+        return active.maskNames(body)
     }
+
+    /** Android 原版在通知回调前已将发送者和正文拼成一行，昵称本身也可能含有分隔符。 */
+    @Synchronized
+    fun displayChatLine(line: String): String {
+        val active = session ?: return line
+        val sender = active.members.asSequence().map { it.name }
+            .filter { line.startsWith("$it: ") }.maxByOrNull { it.length }
+            ?: line.substringBefore(": ", missingDelimiterValue = "")
+        if (sender.isBlank()) return active.maskNames(line)
+        val body = line.substring(sender.length + 2)
+        return "${findDisplayName(active, sender, null)}: ${displayChatBody(sender, body)}"
+    }
+
+    @Synchronized
+    fun displayText(text: String): String = session?.maskNames(text) ?: text
+
+    private fun Session.maskNames(text: String): String =
+        namePattern?.replace(text) { aliases.getValue(it.value) } ?: text
 
     private fun findDisplayName(active: Session, name: String, slot: Int?): String {
         if (name.isBlank()) return name
-        val matches = active.members.filter { it.name == name }
-        return (if (slot == null) null else matches.singleOrNull { it.slot == slot })?.displayName
-            ?: matches.singleOrNull()?.displayName
-            ?: placeholder
+        if (slot != null) {
+            active.members.singleOrNull { it.slot == slot && it.name == name }?.let { return it.displayName }
+        }
+        return active.aliases[name] ?: placeholder
     }
 }
