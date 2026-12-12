@@ -16,6 +16,8 @@ import android.net.Uri
 class GamePortalFixtureProvider : ContentProvider() {
     override fun onCreate(): Boolean {
         check(context?.packageName == "io.github.rwjs.portaltest")
+        // Permit the isolated fixture's loopback expansion endpoint in this debug test APK only.
+        System.setProperty("rwjs.debug.allowExpansionSyncLoopback", "true")
         System.setProperty("rwjs.account.apiUrl", "http://127.0.0.1:18080")
         System.setProperty("rwjs.account.appKey", "ak_payment_client_test")
         System.setProperty("rwjs.openPlatform.url", "http://127.0.0.1:18081")

@@ -189,6 +189,11 @@ fun isOnlineGameEndpoint(endpoint: String): Boolean {
 fun isPublicExpansionSyncEndpoint(endpoint: String): Boolean {
     if (!isOnlineGameEndpoint(endpoint)) return false
     val host = endpoint.substringBeforeLast(':').removeSurrounding("[", "]")
+    // The isolated Android debug fixture opts in through its debug-only ContentProvider.
+    // Normal debug and release clients keep rejecting loopback directory endpoints.
+    if (host == "127.0.0.1" && System.getProperty("rwjs.debug.allowExpansionSyncLoopback") == "true") {
+        return true
+    }
     val address = runCatching { InetAddress.getByName(host) }.getOrNull() ?: return false
     if (address.isAnyLocalAddress || address.isLoopbackAddress || address.isLinkLocalAddress ||
         address.isSiteLocalAddress || address.isMulticastAddress) return false
