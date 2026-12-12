@@ -126,6 +126,7 @@ import io.github.rwpp.platform.BackHandler
 import io.github.rwpp.rwpp_core.generated.resources.Res
 import io.github.rwpp.rwpp_core.generated.resources.extension_30
 import io.github.rwpp.widget.AnimatedAlertDialogWithMotion
+import io.github.rwpp.widget.DialogMotion
 import io.github.rwpp.widget.LocalAccountAuthDialogEscape
 import io.github.rwpp.widget.RWSelectionColors
 import io.github.rwpp.widget.UiSwitch
@@ -339,39 +340,32 @@ internal fun HostGameDialog(
     onRequireAccountLogin: () -> Unit,
     onSubmitHost: (HostGameSubmission) -> Boolean,
 ) {
-    val animated = uiAnimationsEnabled()
     val density = LocalDensity.current
-    val maxLiftPx = with(density) { 20.dp.roundToPx() }
-    val maxDropPx = with(density) { 14.dp.roundToPx() }
-
-    val enter = if (animated) {
-        fadeIn(tween(210, delayMillis = 15, easing = StandardDecelerateEasing)) +
-            slideInVertically(tween(280, easing = EmphasizedDecelerateEasing)) { minOf(it / 18, maxLiftPx) } +
-            scaleIn(
-                tween(280, easing = EmphasizedDecelerateEasing),
-                initialScale = 0.962f,
-                transformOrigin = TransformOrigin(0.5f, 0.46f),
-            )
-    } else {
-        EnterTransition.None
-    }
-    val exit = if (animated) {
-        fadeOut(tween(155, easing = EmphasizedAccelerateEasing)) +
-            slideOutVertically(tween(175, easing = EmphasizedAccelerateEasing)) { minOf(it / 24, maxDropPx) } +
-            scaleOut(
-                tween(175, easing = EmphasizedAccelerateEasing),
-                targetScale = 0.972f,
-                transformOrigin = TransformOrigin(0.5f, 0.46f),
-            )
-    } else {
-        ExitTransition.None
+    val motion = remember(density) {
+        val maxLiftPx = with(density) { 20.dp.roundToPx() }
+        val maxDropPx = with(density) { 14.dp.roundToPx() }
+        DialogMotion(
+            fadeInSpec = tween(210, delayMillis = 15, easing = StandardDecelerateEasing),
+            fadeOutSpec = tween(155, easing = EmphasizedAccelerateEasing),
+            enter = slideInVertically(tween(280, easing = EmphasizedDecelerateEasing)) { minOf(it / 18, maxLiftPx) } +
+                scaleIn(
+                    tween(280, easing = EmphasizedDecelerateEasing),
+                    initialScale = 0.962f,
+                    transformOrigin = TransformOrigin(0.5f, 0.46f),
+                ),
+            exit = slideOutVertically(tween(175, easing = EmphasizedAccelerateEasing)) { minOf(it / 24, maxDropPx) } +
+                scaleOut(
+                    tween(175, easing = EmphasizedAccelerateEasing),
+                    targetScale = 0.972f,
+                    transformOrigin = TransformOrigin(0.5f, 0.46f),
+                ),
+        )
     }
 
     AnimatedAlertDialogWithMotion(
         visible = visible,
         onDismissRequest = onDismissRequest,
-        enter = enter,
-        exit = exit,
+        motion = motion,
     ) { dismiss ->
         var form by remember { mutableStateOf(HostGameFormState()) }
         var stage by remember { mutableStateOf(HostDialogStage.Configure) }

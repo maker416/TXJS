@@ -7,13 +7,12 @@
 
 package io.github.rwpp.ui
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -24,7 +23,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.snapshots.SnapshotStateList
-import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -52,11 +50,9 @@ fun BanUnitViewDialog(
         val selectedUnits = remember(lastSelectedUnits) { SnapshotStateList<UnitType>().apply { addAll(lastSelectedUnits) } }
         BorderCard(
             modifier = Modifier
-               // .fillMaxSize(LargeProportion())
                 .padding(10.dp)
                 .autoClearFocus()
         ) {
-            val state = rememberLazyListState()
             var filter by remember { mutableStateOf("") }
 
             val allUnits = remember(filter) { game.getAllUnitTypes().filter { filter.isBlank() || it.displayName.contains(filter, ignoreCase = true) } }
@@ -71,20 +67,16 @@ fun BanUnitViewDialog(
                 }
             }
 
-            val expandedMap = remember {
-                SnapshotStateMap<MovementType, Boolean>().apply {
-                    MovementType.entries.forEach {
-                        put(it, false)
-                    }
-                }
-            }
+            val expanded = remember { mutableStateSetOf<MovementType>() }
+            // 按展开的分组共享进度。滚动复用列表项时不重播，也不让每行订阅 layoutInfo。
+            val groupMotion = expanded.associateWith { type -> key(type) { unitGroupMotion() } }
 
             if (current != WindowManager.Small) {
                 //Fix the filter field
                 FilterField(filter) { filter = it }
             }
 
-            LazyColumn(modifier = Modifier.fillMaxWidth().weight(1f).padding(5.dp), state = state) {
+            LazyColumn(modifier = Modifier.fillMaxWidth().weight(1f).padding(5.dp)) {
 
                 if (current == WindowManager.Small) {
                     //When it is small, let the field can be scrolled
@@ -92,26 +84,22 @@ fun BanUnitViewDialog(
                 }
 
                 movementTypeToUnits.forEach { (t, units) ->
-                    item {
+                    val motion = groupMotion[t]
+                    item(key = t.name) {
                         val checked = remember(units, selectedUnits.size) { selectedUnits.containsAll(units) }
-                        BanUnitHeader("$t: ${units.size}", expandedMap[t]!!, checked,
+                        BanUnitHeader("$t: ${units.size}", motion != null, checked,
                             { if (!checked) selectedUnits.addAll(units) else selectedUnits.removeAll(units) }
-                        ) { expandedMap[t] = !expandedMap[t]!! }
+                        ) {
+                            if (!expanded.add(t)) expanded.remove(t)
+                        }
                     }
 
-                    if (expandedMap[t]!!) {
-                        items(
-                            units.size,
-                        ) {
-                            val unit by remember(units) { mutableStateOf(units[it]) }
+                    if (motion != null) {
+                        items(units.size) { index ->
+                            val unit = units[index]
                             val checked = remember(lastSelectedUnits, unit, selectedUnits.size) { selectedUnits.contains(unit) }
-                            BanUnitItem(
-                                it,
-                                checked,
-                                state,
-                                unit
-                            ) { c ->
-                                if(c) {
+                            BanUnitItem(checked, unit, motion) { c ->
+                                if (c) {
                                     selectedUnits.add(unit)
                                 } else {
                                     selectedUnits.remove(unit)
@@ -139,23 +127,33 @@ fun BanUnitViewDialog(
 }
 
 @Composable
+private fun unitGroupMotion(): Modifier {
+    val animated = uiAnimationsEnabled()
+    var finished by remember { mutableStateOf(!animated) }
+    if (finished) return Modifier
+    val progress = remember { Animatable(0f) }
+    LaunchedEffect(animated) {
+        if (animated) progress.animateTo(1f, tween(ANIMATION_TIME.toInt()))
+        finished = true
+    }
+    if (!animated) return Modifier
+    return Modifier.graphicsLayer {
+        val fraction = progress.value
+        alpha = fraction
+        scaleX = 0.96f + 0.04f * fraction
+        scaleY = scaleX
+    }
+}
+
+@Composable
 private fun BanUnitItem(
-    index: Int,
     checked: Boolean,
-    state: LazyListState,
     unit: UnitType,
+    modifier: Modifier,
     onChanged: (checked: Boolean) -> Unit
 ) {
-    val (_, easing) = state.calculateDelayAndEasing(index, 5)
-    val animation = tween<Float>(durationMillis = 500, delayMillis = 0, easing = easing)
-    val args = ScaleAndAlphaArgs(fromScale = 2f, toScale = 1f, fromAlpha = 0f, toAlpha = 1f)
-    val (scale, alpha) = scaleAndAlpha(args = args, animation = animation)
-
     BorderCard(
-        modifier = Modifier
-            .then(if (uiAnimationsEnabled())
-                Modifier.graphicsLayer(alpha = alpha, scaleX = scale, scaleY = scale)
-            else Modifier)
+        modifier = modifier
             .fillMaxWidth()
             .padding(10.dp)
             .sizeIn(maxHeight = 200.dp, maxWidth = 200.dp),

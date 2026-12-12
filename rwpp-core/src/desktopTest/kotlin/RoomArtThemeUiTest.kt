@@ -25,6 +25,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.graphics.toArgb
@@ -70,6 +71,8 @@ import io.github.rwpp.game.data.PlayerData
 import io.github.rwpp.game.map.FogMode
 import io.github.rwpp.game.map.GameMap
 import io.github.rwpp.game.map.MapType
+import io.github.rwpp.game.units.MovementType
+import io.github.rwpp.game.units.UnitType
 import io.github.rwpp.i18n.i18nTable
 import io.github.rwpp.i18n.readI18n
 import io.github.rwpp.i18n.reloadI18n
@@ -84,6 +87,7 @@ import io.github.rwpp.theme.ArtThemeController
 import io.github.rwpp.theme.RoomPlayerCardSpec
 import io.github.rwpp.widget.RWPPTheme
 import io.github.rwpp.widget.WindowManager
+import io.github.rwpp.widget.setUiAnimationsEnabled
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -130,6 +134,7 @@ class RoomArtThemeUiTest {
     private lateinit var localPlayer: Player
     private lateinit var gameMap: GameMap
     private var players: List<Player> = emptyList()
+    private var unitTypes: List<UnitType> = emptyList()
     private val readiness = mutableListOf<PlayerData>()
     private val sentMessages = mutableListOf<String>()
     private val networkAttempts = AtomicInteger()
@@ -187,6 +192,7 @@ class RoomArtThemeUiTest {
             when (method) {
                 "getGameRoom" -> room
                 "getStartingUnitOptions" -> emptyList<Pair<Int, String>>()
+                "getAllUnitTypes" -> unitTypes
                 "getAllMaps", "getAllMapsByMapType" -> listOf(gameMap)
                 "isGaming", "isGameCouldContinue" -> false
                 "setUserName", "onBanUnits" -> Unit
@@ -284,6 +290,64 @@ class RoomArtThemeUiTest {
     @Test fun narrowRoomKeepsCommittedGeometryAcrossArtworkChanges() = geometry(360, 900, WindowManager.Small)
     @Test fun middleRoomKeepsCommittedGeometryAcrossArtworkChanges() = geometry(800, 600, WindowManager.Middle)
     @Test fun largeRoomKeepsCommittedGeometryAcrossArtworkChanges() = geometry(1280, 1000, WindowManager.Large)
+
+    @Test fun repeatedPlayerConfigurationEntersAndDismissesFromOutside() =
+        runDesktopComposeUiTest(width = 1280, height = 800) {
+            appKoin.get<Settings>().setUiAnimationsEnabled(true)
+            showRoom(WindowManager.Large)
+            mainClock.autoAdvance = false
+            val title = onNodeWithText(readI18n("multiplayer.room.playerConfig"), useUnmergedTree = true)
+            repeat(2) {
+                onNodeWithTag("room-player-3", useUnmergedTree = true).performClick()
+                mainClock.advanceTimeBy(96)
+                val entering = title.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.width
+                mainClock.advanceTimeBy(240)
+                val settled = title.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.width
+                assertTrue(entering in (settled * 0.95f)..(settled * 0.999f), "Player form skipped its entry")
+                title.performTouchInput { click() }
+                mainClock.advanceTimeBy(300)
+                title.assertIsDisplayed()
+                val roots = onAllNodes(isRoot())
+                roots[roots.fetchSemanticsNodes().lastIndex].performTouchInput { click(Offset(8f, 8f)) }
+                mainClock.advanceTimeBy(96)
+                assertTrue(title.fetchSemanticsNode().boundsInRoot.width < settled)
+                mainClock.advanceTimeBy(240)
+                title.assertDoesNotExist()
+                roots.assertCountEquals(1)
+                assertEquals(LauncherPage.Room, launcherPage)
+            }
+        }
+
+    @Test fun expandedUnitRowsDoNotRereadEngineLabelsPerFrameOrReplayOnScroll() =
+        runDesktopComposeUiTest(width = 840, height = 600) {
+            var labelReads = 0
+            unitTypes = List(40) { index ->
+                stub(UnitType::class.java) { method, _ -> when (method) {
+                    "getMovementType" -> MovementType.LAND
+                    "getDisplayName" -> { labelReads++; "Unit $index" }
+                    "getName" -> "unit_$index"
+                    else -> error("Unexpected unit access: $method")
+                } }
+            }
+            appKoin.get<Settings>().setUiAnimationsEnabled(true)
+            show { BanUnitViewDialog(true, {}, emptyList()) {} }
+            mainClock.autoAdvance = false
+            onNodeWithText("LAND: 40").performClick()
+            mainClock.advanceTimeBy(64)
+            val first = onNodeWithText("Unit 0", useUnmergedTree = true)
+            val entering = first.fetchSemanticsNode().boundsInRoot.width
+            val readsDuringEntry = labelReads
+            mainClock.advanceTimeBy(80)
+            assertTrue(first.fetchSemanticsNode().boundsInRoot.width > entering)
+            assertEquals(readsDuringEntry, labelReads)
+            mainClock.advanceTimeBy(200)
+            onNode(hasScrollToIndexAction()).performScrollToIndex(30)
+            mainClock.advanceTimeBy(48)
+            val scrolled = onNodeWithText("Unit 30", useUnmergedTree = true)
+            val width = scrolled.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.width
+            mainClock.advanceTimeBy(300)
+            assertEquals(width, scrolled.fetchSemanticsNode().boundsInRoot.width, 0.01f)
+        }
 
     @Test fun listDetectorKeepsCompactPlayerSlotsStable() = listDetectorKeepsSlotsStable(800, 900, WindowManager.Middle)
     @Test fun listDetectorKeepsDesktopPlayerSlotsStable() = listDetectorKeepsSlotsStable(1280, 1000, WindowManager.Large)

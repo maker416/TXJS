@@ -15,6 +15,8 @@ import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
@@ -48,6 +50,69 @@ class UiMotionTest {
 
     @AfterTest
     fun teardown() { stopKoin() }
+
+    @Test
+    fun dialogAndScrimFadeTogetherOnRepeatedOpenAndClose() = checkDialogMotion(inline = false)
+
+    @Test
+    fun inlineDialogAndScrimFadeTogetherOnRepeatedOpenAndClose() = checkDialogMotion(inline = true)
+
+    private fun checkDialogMotion(inline: Boolean) = runDesktopComposeUiTest(width = 480, height = 320) {
+        mainClock.autoAdvance = false
+        settings.setUiAnimationsEnabled(true)
+        var shown by mutableStateOf(false)
+        var dismiss: () -> Unit = {}
+        var dismissed = 0
+        var compositions = 0
+        setContent {
+            Box(Modifier.fillMaxSize().background(Color.White)) {
+                AnimatedAlertDialog(shown, { shown = false; dismissed++ }, inlineDesktop = inline) { close ->
+                    SideEffect { dismiss = close; compositions++ }
+                    Box(Modifier.size(180.dp, 120.dp).background(Color.Red))
+                }
+            }
+        }
+
+        fun fadeProgress(): Float {
+            val roots = onAllNodes(isRoot())
+            val image = roots[roots.fetchSemanticsNodes().lastIndex].captureToImage().toPixelMap()
+            val edge = image[4, 4]
+            val center = image[image.width / 2, image.height / 2]
+            // 黑色遮罩对白底的衰减、红色卡片相对灰底的增量，分别给出两者的淡入进度。
+            val scrim = edge.alpha * (1f - edge.red) / (if (inline) 0.55f else 0.6f)
+            val card = center.alpha * (center.red - center.green)
+            assertEquals(card, scrim, 0.04f, "A standalone dim frame must never precede or outlive the card")
+            return card
+        }
+
+        repeat(2) { index ->
+            runOnIdle { shown = true }
+            mainClock.advanceTimeBy(96)
+            val early = fadeProgress()
+            assertTrue(early in 0.01f..0.95f, "Missing intermediate entry frame: $early")
+            val initialCompositions = compositions
+            mainClock.advanceTimeBy(64)
+            assertTrue(fadeProgress() > early)
+            assertEquals(initialCompositions, compositions, "Drawing the transition must not recompose the form")
+            mainClock.advanceTimeBy(200)
+            assertEquals(1f, fadeProgress(), 0.01f)
+            runOnIdle { dismiss(); dismiss() }
+            mainClock.advanceTimeBy(96)
+            val leaving = fadeProgress()
+            assertTrue(leaving in 0.01f..0.99f, "Missing intermediate exit frame: $leaving")
+            mainClock.advanceTimeBy(240)
+            onAllNodes(isRoot()).assertCountEquals(1)
+            assertEquals(index + 1, dismissed)
+        }
+
+        runOnIdle { settings.setUiAnimationsEnabled(false); shown = true }
+        mainClock.advanceTimeBy(32)
+        assertEquals(1f, fadeProgress(), 0.01f, "With animations off the first form must be fully visible")
+        runOnIdle { dismiss() }
+        mainClock.advanceTimeBy(64)
+        onAllNodes(isRoot()).assertCountEquals(1)
+        assertEquals(3, dismissed)
+    }
 
     @Test
     fun disabledLoadersStopRequestingFramesAndLiveToggleStopsRunningAnimations() {

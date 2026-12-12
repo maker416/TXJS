@@ -13,6 +13,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.ComposePanel
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.unit.dp
@@ -187,6 +188,7 @@ class DesktopWindowLayersTest {
         val expanded = mutableStateOf(false)
         val savedGames = mutableStateOf(false)
         val bodyPosition = AtomicReference<String?>()
+        val firstScale = AtomicReference<Float?>()
         val frameRef = AtomicReference<JFrame?>()
         var dismiss: () -> Unit = {}
         lateinit var frame: JFrame
@@ -202,7 +204,10 @@ class DesktopWindowLayersTest {
                                     SideEffect { dismiss = close }
                                     Column(
                                         Modifier.fillMaxSize(.95f).background(MaterialTheme.colorScheme.surface)
-                                            .onGloballyPositioned { bodyPosition.set("${it.positionInWindow()} ${it.size}") },
+                                            .onGloballyPositioned {
+                                                bodyPosition.set("${it.positionInWindow()} ${it.size}")
+                                                if (it.size.width > 0) firstScale.compareAndSet(null, it.boundsInWindow().width / it.size.width)
+                                            },
                                     ) {
                                         Text(if (savedGames.value) "保存的游戏" else "遭遇战地图")
                                         Box {
@@ -233,6 +238,7 @@ class DesktopWindowLayersTest {
             }
             await { bodyPosition.get() != null && visibleLayers(frame).isNotEmpty() }
             settleAndCheckViewport(frame, panel)
+            assertTrue(firstScale.get()!! in 0.95f..0.99f, "A new WINDOW must not open directly at the final scale")
             val initialPosition = bodyPosition.get()
             repeat(6) {
                 onEdt { expanded.value = true }

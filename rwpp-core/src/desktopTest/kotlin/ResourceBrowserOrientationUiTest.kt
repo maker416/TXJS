@@ -39,6 +39,7 @@ import io.github.rwpp.config.Settings
 import io.github.rwpp.i18n.i18nTable
 import io.github.rwpp.koinInit
 import io.github.rwpp.platform.ResourceBrowserLayout
+import io.github.rwpp.widget.setUiAnimationsEnabled
 import net.peanuuutz.tomlkt.Toml
 import org.koin.compose.KoinContext
 import org.koin.core.context.startKoin
@@ -86,6 +87,7 @@ class ResourceBrowserOrientationUiTest {
 
     @Test
     fun landscapePromptAnimatesBeforeApplyingSelection() = runDesktopComposeUiTest(width = 720, height = 360) {
+        settings.setUiAnimationsEnabled(true)
         var calls = 0
         var selected: ResourceBrowserOrientation? = null
         var visible by mutableStateOf(true)
@@ -103,6 +105,7 @@ class ResourceBrowserOrientationUiTest {
         saveScreenshot("orientation_prompt_landscape.png", onAllNodes(isRoot())[roots.lastIndex].captureToImage().toAwtImage())
         mainClock.autoAdvance = false
         onNodeWithText("竖屏").performClick()
+        mainClock.advanceTimeBy(96)
         runOnIdle { assertEquals(0, calls) }
         mainClock.advanceTimeBy(400)
         waitForIdle()

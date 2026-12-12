@@ -8,18 +8,20 @@
 package io.github.rwpp.widget
 
 import androidx.compose.animation.*
+import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.rememberTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -38,6 +40,26 @@ internal const val ANIMATION_TIME = 200L
 internal val LocalDialogInteractive = compositionLocalOf { true }
 
 private const val DESKTOP_INLINE_DIALOG_Z_INDEX = 32f
+
+// 桌面 WINDOW 的默认遮罩画在宿主上；关闭它后，由弹窗自己绘制。Android 沿用系统遮罩。
+internal expect val desktopDialogProperties: DialogProperties?
+
+internal class DialogMotion(
+    val fadeInSpec: FiniteAnimationSpec<Float>,
+    val fadeOutSpec: FiniteAnimationSpec<Float>,
+    enter: EnterTransition,
+    exit: ExitTransition,
+) {
+    val enter = fadeIn(fadeInSpec) + enter
+    val exit = fadeOut(fadeOutSpec) + exit
+}
+
+private val defaultDialogMotion = DialogMotion(
+    fadeInSpec = tween(ANIMATION_TIME.toInt()),
+    fadeOutSpec = tween(ANIMATION_TIME.toInt()),
+    enter = scaleIn(tween(ANIMATION_TIME.toInt()), initialScale = 0.96f),
+    exit = scaleOut(tween(ANIMATION_TIME.toInt()), targetScale = 0.96f),
+)
 
 // Inspired by https://medium.com/tech-takeaways/ios-like-modal-view-dialog-animation-in-jetpack-compose-fac5778969af
 
@@ -114,25 +136,13 @@ fun AnimatedTransitionDialog(
     onDismissStarted: () -> Unit,
     content: @Composable (AnimatedTransitionDialogHelper) -> Unit,
 ) {
-    val enableAnimations = uiAnimationsEnabled()
     AnimatedTransitionDialogInternal(
         onDismissRequest = onDismissRequest,
         enableDismiss = enableDismiss,
         contentAlignment = contentAlignment,
         inlineDesktop = inlineDesktop,
         onDismissStarted = onDismissStarted,
-        enter = if (enableAnimations) {
-            fadeIn(tween(ANIMATION_TIME.toInt())) +
-                scaleIn(tween(ANIMATION_TIME.toInt()), initialScale = 0.96f)
-        } else {
-            EnterTransition.None
-        },
-        exit = if (enableAnimations) {
-            fadeOut(tween(ANIMATION_TIME.toInt())) +
-                scaleOut(tween(ANIMATION_TIME.toInt()), targetScale = 0.96f)
-        } else {
-            ExitTransition.None
-        },
+        motion = defaultDialogMotion,
         content = content,
     )
 }
@@ -144,11 +154,13 @@ internal fun AnimatedTransitionDialogInternal(
     contentAlignment: Alignment = Alignment.Center,
     inlineDesktop: Boolean,
     onDismissStarted: () -> Unit = {},
-    enter: EnterTransition,
-    exit: ExitTransition,
+    motion: DialogMotion,
     content: @Composable (AnimatedTransitionDialogHelper) -> Unit,
 ) {
-    val visibility = remember { MutableTransitionState(false).apply { targetState = true } }
+    val animated = uiAnimationsEnabled()
+    val desktopScrim = inlineDesktop || desktopDialogProperties != null
+    val awaitWindow = remember { animated && !inlineDesktop && desktopDialogProperties != null }
+    val visibility = remember { MutableTransitionState(!animated).apply { targetState = !awaitWindow } }
     var dismissRequested by remember { mutableStateOf(false) }
     val currentOnDismissRequest by rememberUpdatedState(onDismissRequest)
     val currentOnDismissStarted by rememberUpdatedState(onDismissStarted)
@@ -166,46 +178,74 @@ internal fun AnimatedTransitionDialogInternal(
             }
         }
     }
-    // 等动画真正结束再移除 Dialog；重复关闭不会重置计时，快速关闭也不会被延迟入场重新打开。
-    LaunchedEffect(dismissRequested, visibility.isIdle, visibility.currentState) {
-        if (dismissRequested && visibility.isIdle && !visibility.currentState) currentOnDismissRequest()
+    // 只在退出时让宿主订阅子窗口的完成状态，避免入场开始和结束都刷新底层菜单。
+    // 即使调用方没有立即复位 visible，也不能留下看不见、仍吞掉输入的窗口。
+    if (dismissRequested && visibility.isIdle && !visibility.currentState) {
+        LaunchedEffect(Unit) { currentOnDismissRequest() }
+        return
     }
 
-    // 即使调用方没有立即复位 visible，也不能留下看不见、仍吞掉鼠标/触摸的原生窗口。
-    if (dismissRequested && visibility.isIdle && !visibility.currentState) return
-
-    // 模态框在忙碌和退出动画期间仍独占返回，避免下一次 Esc 关闭底层页面。
-    BackHandler(true) {
+    // 忙碌和退场期间仍独占返回，避免下一次 Esc 关闭底层页面。
+    val requestDismiss = {
         if (currentEnableDismiss && !dismissRequested) helper.triggerAnimatedDismiss()
     }
+    BackHandler(true, requestDismiss)
     if (inlineDesktop) {
         LaunchedEffect(Unit) { modalFocus.requestFocus() }
     }
 
     val dialogSurface: @Composable () -> Unit = {
-        CompositionLocalProvider(LocalDialogInteractive provides !dismissRequested) {
-            val interactive by rememberUpdatedState(!dismissRequested)
-            Box(
-                contentAlignment = contentAlignment,
-                modifier = Modifier
-                    .onPreviewKeyEvent { !interactive }
-                    .focusProperties { canFocus = interactive }
-                    .pointerInput(Unit) {
-                        awaitPointerEventScope {
-                            while (true) {
-                                val event = awaitPointerEvent(PointerEventPass.Initial)
-                                if (!interactive) event.changes.forEach { it.consume() }
-                            }
+        // WINDOW 有独立的帧时钟。创建窗口时直接把目标设为 true，会在首次显示时跳到终态。
+        // 由子窗口的首帧启动；在此之前已关闭的弹窗不能被迟到的回调重新打开。
+        if (awaitWindow) {
+            LaunchedEffect(Unit) {
+                withFrameNanos { if (!dismissRequested) visibility.targetState = true }
+            }
+        }
+        val transition = rememberTransition(visibility, label = "Dialog")
+        Box(
+            modifier = if (desktopScrim) Modifier.fillMaxSize() else Modifier,
+            contentAlignment = contentAlignment,
+        ) {
+            if (desktopScrim) {
+                val opacity = if (animated) transition.animateFloat(
+                    transitionSpec = { if (targetState) motion.fadeInSpec else motion.fadeOutSpec },
+                    label = "DialogScrim",
+                ) { if (it) 1f else 0f } else null
+                val dim = if (inlineDesktop) 0.55f else 0.6f
+                Box(
+                    Modifier.matchParentSize()
+                        .drawBehind {
+                            val progress = opacity?.value ?: if (dismissRequested) 0f else 1f
+                            drawRect(Color.Black, alpha = dim * progress)
                         }
-                    },
-            ) {
-                AnimatedVisibility(
-                    visibleState = visibility,
-                    enter = enter,
-                    exit = exit,
+                        .pointerInput(Unit) { detectTapGestures { requestDismiss() } },
+                )
+            }
+            CompositionLocalProvider(LocalDialogInteractive provides !dismissRequested) {
+                val interactive by rememberUpdatedState(!dismissRequested)
+                Box(
+                    contentAlignment = contentAlignment,
+                    modifier = Modifier
+                        .onPreviewKeyEvent { !interactive }
+                        .focusProperties { canFocus = interactive }
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    if (!interactive) event.changes.forEach { it.consume() }
+                                }
+                            }
+                        },
                 ) {
-                    BackHandlerScope(enabled = { !dismissRequested }) {
-                        content(helper)
+                    transition.AnimatedVisibility(
+                        visible = { it },
+                        enter = if (animated) motion.enter else EnterTransition.None,
+                        exit = if (animated) motion.exit else ExitTransition.None,
+                    ) {
+                        BackHandlerScope(enabled = { !dismissRequested }) {
+                            content(helper)
+                        }
                     }
                 }
             }
@@ -213,50 +253,25 @@ internal fun AnimatedTransitionDialogInternal(
     }
 
     if (inlineDesktop) {
-        // 仅供账号页、开局提示的整窗根容器显式使用；普通/嵌套调用继续使用原生 Dialog，
-        // 不能用局部 fillMaxSize/zIndex 冒充整窗模态层（尤其桌面原生浏览器上方）。
+        // 仅限整窗根容器；普通/嵌套弹窗必须继续使用原生窗口以覆盖浏览器。
         Box(
-            modifier = Modifier
-                .fillMaxSize()
+            Modifier.fillMaxSize()
                 .zIndex(DESKTOP_INLINE_DIALOG_Z_INDEX)
                 .focusProperties { onExit = { cancelFocusChange() } }
-                .focusGroup(),
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.55f))
-                    .focusProperties { canFocus = false }
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {
-                            if (currentEnableDismiss && !dismissRequested) helper.triggerAnimatedDismiss()
-                        },
-                    ),
-            )
-            Box(
-                Modifier.fillMaxSize()
-                    .desktopEscapeToBackDispatcher(escapeScope)
-                    .onPreviewKeyEvent { dismissRequested }
-                    .focusRequester(modalFocus)
-                    .focusable(),
-                contentAlignment = contentAlignment,
-            ) {
-                dialogSurface()
-            }
-        }
-    } else {
-        Dialog(
-            onDismissRequest = {
-                if (currentEnableDismiss) {
-                    helper.triggerAnimatedDismiss()
-                }
-            },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
+                .focusGroup()
+                .desktopEscapeToBackDispatcher(escapeScope)
+                .onPreviewKeyEvent { dismissRequested }
+                .focusRequester(modalFocus)
+                .focusable(),
         ) {
             dialogSurface()
         }
+    } else {
+        Dialog(
+            onDismissRequest = requestDismiss,
+            properties = desktopDialogProperties ?: DialogProperties(usePlatformDefaultWidth = false),
+            content = dialogSurface,
+        )
     }
 }
 
@@ -316,8 +331,7 @@ fun AnimatedAlertDialog(
 internal fun AnimatedAlertDialogWithMotion(
     visible: Boolean,
     onDismissRequest: () -> Unit,
-    enter: EnterTransition,
-    exit: ExitTransition,
+    motion: DialogMotion,
     enableDismiss: Boolean = true,
     inlineDesktop: Boolean = false,
     onDismissStarted: () -> Unit = {},
@@ -329,8 +343,7 @@ internal fun AnimatedAlertDialogWithMotion(
             enableDismiss = enableDismiss,
             inlineDesktop = inlineDesktop,
             onDismissStarted = onDismissStarted,
-            enter = enter,
-            exit = exit,
+            motion = motion,
         ) { animatedTransitionDialogHelper ->
             content(animatedTransitionDialogHelper::triggerAnimatedDismiss)
         }

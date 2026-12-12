@@ -74,6 +74,32 @@ class AccountDialogInteractionTest {
     }
 
     @Test
+    fun escapeBeforeFirstWindowFrameCannotReopenTheDialogOrDismissTwice() = runDesktopComposeUiTest {
+        mainClock.autoAdvance = false
+        var starts = 0
+        var completions = 0
+        var pageBacks = 0
+        setContent {
+            TestTheme {
+                BackHandler(true) { pageBacks++ }
+                AnimatedAlertDialog(true, { completions++ }, inlineDesktop = false, onDismissStarted = { starts++ }) {
+                    Text("early-close")
+                }
+            }
+        }
+        sendEsc()
+        sendEsc()
+        runOnIdle { assertEquals(1, starts) }
+        mainClock.advanceTimeBy(500)
+        onNodeWithText("early-close").assertDoesNotExist()
+        onAllNodes(isRoot()).assertCountEquals(1)
+        runOnIdle {
+            assertEquals(1, completions)
+            assertEquals(0, pageBacks)
+        }
+    }
+
+    @Test
     fun busyInlineDialogBlocksOutsidePointerAndBackAndRetainsKeyboardFocus() = runDesktopComposeUiTest {
         var enabled by mutableStateOf(false)
         var shown by mutableStateOf(true)
