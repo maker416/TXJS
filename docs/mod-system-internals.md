@@ -348,13 +348,13 @@ ModName1|/path/to/mod1.rwmod|enabled,ModName2|/path/to/mod2.rwmod|disabled
 - 看门狗线程 `rwpp-modsync-net-watchdog`：若超过约 50ms 主循环未 `markGameTick`（GameView 暂停等），补调同一对网络方法；与主循环用 `lastGameTickAt` 互斥，避免双泵。
 - 结束后调用平台握手准备钩子；桌面保持原版核心缓存，Android 原实现待独立验证（见 10.1）。
 - apply 后读 `gameRoom.isConnecting`：须**连续稳定约 1s** 才算活着（`directJoinServer` 在 relay TCP 成功即返回，随后 `PACKET_RECONNECT_TO` 还会再断一次）；仍连接则 upsert `phase=synced`；已死则保持 `applying` Presence（握手放行要求 `phase != synced`）并用本轮加入地址重连（再等稳定），失败 `failInRoom`，禁止僵尸房。
-- 仍吞 `OutOfMemoryError` 并置 `UI.modReloadMemoryExhausted`。
+- 资源失败向上传播，不再进行原版回落；只有用户主动取消才允许回落。
 
 房内同步时 App 层按 `inRoomSyncActive` 抑制重载弹窗与下载卡片，进度由房间页 `RoomSelfSyncBar` 行内呈现。进房下载路径不得置 `UI.showNetworkDialog`；取消/失败须先自增 `receivingEpoch` 再清 phase，否则迟到进度回调会在回多人列表后把「正在下载房主模组」卡片漏出来。blob 走独立 `blobClient`（空闲 60s / 整次 15 分钟），断流用 HTTP Range 续传。
 
-房主分享模组仅使用 Cloudflare R2 直传。同步节点须在 `/api/v1/capabilities` 同时声明 `upload_auth_required`、`upload_enabled` 和 `r2_direct_upload` 为 `true`，并提供 HTTPS 地址。本机联调可用回环 HTTP。房主仍向该节点注册房间、查缺和发布清单。上传时，客户端通过 `POST /api/v1/files/{sha256}/upload-ticket?key=...` 领取票据，向签名的 R2 地址流式 PUT，随后调用同一路径族下的 `complete` 确认。账号和房间凭据只用于同步节点请求。对象已存在时跳过上传。确认暂时失败时，客户端使用同一上传会话重试确认。直传失败后房主可在客户端重新分享。
+房主分享模组时，若节点启用了 Rainyun ROS，就优先向 ROS 签发上传票据。`/api/v1/capabilities` 需要声明 `upload_auth_required`、`upload_enabled`，以及 `r2_direct_upload` 或 `rainyun_direct_upload` 至少一项为 `true`，并提供 HTTPS 地址。本机联调可用回环 HTTP。房主仍向同步节点注册房间、查缺和发布清单。上传时，客户端通过 `POST /api/v1/files/{sha256}/upload-ticket?key=...` 领取带提供商信息的票据，向对应的签名存储地址流式 PUT，再调用 `complete` 确认。ROS 上传后的 `complete` 请求会同步校验 ROS 对象并登记副本，随后后台 worker 异步复制到 R2；客户端轮询 `sync-status`，直到 R2 副本可用后才完成分享。房间状态条显示上传到雨云和同步到 R2 两个阶段；若未启用 ROS，则继续直接上传 R2。账号和房间凭据只用于同步节点请求。对象已存在时跳过数据上传，但 ROS 对象尚未复制到 R2 时仍等待复制完成。确认暂时失败时，客户端使用同一上传会话重试确认。上传失败或取消时，客户端上报提供商、已发送字节和结果；成功事件与后台的 ROS→R2 复制事件由服务端记录。直传失败后房主可在客户端重新分享。
 
-加入者从现有文件 GET 接口获取临时下载地址。新请求仅带下载所需的 Range 和编码头。遇到过期票据时重新向原节点领取地址，再从已写入位置续传。完整文件匹配清单中的长度和 SHA-256 后才会进入模组应用阶段。协议回归位于 `rwpp-core-api` 的 `R2ModSyncTest`。
+加入者通过 `GET /api/v1/files/{sha256}/download-sources?key=...` 获取 R2 主源和 ROS 备用源。R2 副本尚未可用时，ROS 会作为主源。客户端先尝试 R2，连接失败、临时票据失效或存储端暂时不可用时回退到 ROS，并从已写入位置使用 Range 续传。存储请求不携带同步节点的账号凭据、Cookie 或客户端拦截器。房间状态条显示 R2 下载、切换到雨云和雨云下载阶段。客户端校验清单长度和 SHA-256 后才会应用模组，并向服务端报告实际使用的提供商、回退来源和传输结果。协议回归位于 `rwpp-core-api` 的 `R2ModSyncTest`。
 
 应用阶段点取消：先退房回多人列表，再弹 `cancellingReload`「正在取消」框。`ag.e()`/`ag.h()` 一开始就清空 `l.c`/`l.d`，不能半截停；注入在按目录加载入口对自定义模组抛 `ReloadAbortToVanilla`，然后全禁用并再跑一次原版-only 保连接重载。Android 退房不得立刻 `activityResume`/`i.q()`（会扫单位表 → CME）；须等回落结束、闸门仍开时由 `refreshMenuAfterDisconnect` 再跑，然后才 `KeepConnectedReload.end()`。`clearRoomPresence` 在回落期间不得取消该 job。
 
