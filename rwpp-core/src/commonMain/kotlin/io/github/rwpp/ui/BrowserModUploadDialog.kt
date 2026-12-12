@@ -33,6 +33,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -41,6 +42,7 @@ import androidx.compose.ui.window.DialogProperties
 import io.github.rwpp.config.BrowserUploadSource
 import io.github.rwpp.config.ConfigIO
 import io.github.rwpp.config.Settings
+import io.github.rwpp.core.GameSessionController
 import io.github.rwpp.game.mod.ModManager
 import io.github.rwpp.i18n.readI18n
 import io.github.rwpp.platform.BackHandler
@@ -53,6 +55,7 @@ import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
@@ -72,7 +75,10 @@ internal fun BrowserModUploadDialog(browser: EmbeddedBrowserState) {
             val configIO = koinInject<ConfigIO>()
             val modManager = koinInject<ModManager>()
             BrowserFileUploadDialog(request, settings, { configIO.saveConfig(settings) }) {
-                modManager.getAllMods().map { BrowserUploadMod(it.name, File(it.path)) }
+                withContext(Dispatchers.Main.immediate) {
+                    snapshotFlow { !GameSessionController.switchingGameplayContent }.first { it }
+                    modManager.getAllMods().map { BrowserUploadMod(it.name, File(it.path)) }
+                }
             }
         }
     }
@@ -83,7 +89,7 @@ internal fun BrowserFileUploadDialog(
     request: BrowserFileUploadRequest,
     settings: Settings,
     saveSettings: () -> Unit,
-    listMods: () -> List<BrowserUploadMod>,
+    listMods: suspend () -> List<BrowserUploadMod>,
 ) {
     val scope = rememberCoroutineScope()
     var stage by remember(request) { mutableStateOf(when {
