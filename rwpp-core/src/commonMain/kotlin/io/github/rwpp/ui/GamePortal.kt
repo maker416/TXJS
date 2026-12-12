@@ -21,6 +21,8 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import io.github.rwpp.account.AccountSession
 import io.github.rwpp.account.AccountSessionSnapshot
+import io.github.rwpp.account.PaymentController
+import io.github.rwpp.app.LauncherVisibility
 import io.github.rwpp.appKoin
 import io.github.rwpp.config.*
 import io.github.rwpp.content.ExpansionPackages
@@ -41,6 +43,7 @@ import io.github.rwpp.net.Net
 import io.github.rwpp.net.ConnectionFailure
 import io.github.rwpp.net.localized
 import io.github.rwpp.net.games.*
+import io.github.rwpp.net.payment.PaymentApiException
 import io.github.rwpp.platform.BackHandler
 import io.github.rwpp.platform.EmbeddedBrowserState
 import io.github.rwpp.platform.gamePortalStorageKey
@@ -242,6 +245,28 @@ private fun GamePortalHomepage(
                 expansion = PortalExpansionState.Failed(PortalExpansionFailure.CHANGED)
             },
             foreground = { launcherPage == route },
+            openPayment = { paymentId, paymentAppId, verifyPortal ->
+                fun checkPaymentHost() {
+                    if (!LauncherVisibility.visible.value || UI.showAccountView || UI.showFriendsView) {
+                        throw GamePortalException("payment_portal_unavailable")
+                    }
+                }
+                checkPaymentHost()
+                try {
+                    PaymentController.openFromPortal(paymentId, paymentAppId) {
+                        checkPaymentHost()
+                        verifyPortal()
+                        checkPaymentHost()
+                    }
+                } catch (error: PaymentApiException) {
+                    val code = when (error.httpStatus) {
+                        403, 404 -> "payment_not_found"
+                        else -> error.code
+                    }
+                    throw GamePortalException(code)
+                }
+                UI.showAccountView = true
+            },
         )
     }
     val browser = remember(controller) { EmbeddedBrowserState(approved.portalUrl, gamePortalBridge = controller) }

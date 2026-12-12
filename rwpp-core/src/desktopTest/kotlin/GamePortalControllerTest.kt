@@ -36,12 +36,51 @@ class GamePortalControllerTest {
                            prepare: suspend (OnlineGame, Boolean) -> Long = { _, useArt -> art = useArt; prepares++; 7 },
                            expansionJoinBlock: () -> String? = { null },
                            onExpansionChanged: () -> Unit = {},
-                           foreground: () -> Boolean = { true }) =
-        GamePortalController(original, { current }, { game }, readPlayer,
+                           foreground: () -> Boolean = { true },
+                           approved: OnlineGame = original,
+                           openPayment: suspend (String, String, suspend () -> Unit) -> Unit = { _, _, _ -> }) =
+        GamePortalController(approved, { current }, { game }, readPlayer,
             { buildJsonObject { put("code", "a".repeat(64)) } }, { consent }, prepare,
             { cancelledTokens += it }, { cancelNative++ }, scope,
-            expansionJoinBlock = expansionJoinBlock, onExpansionChanged = onExpansionChanged, foreground = foreground)
+            expansionJoinBlock = expansionJoinBlock, onExpansionChanged = onExpansionChanged,
+            foreground = foreground, openPayment = openPayment)
             .also { it.bindEvents { _, data -> events += data } }
+
+    @Test fun paymentRechecksThePortalAfterPreviewAndRequiresTheSameDocument() = runTest {
+        val id = "22222222-2222-3333-4444-555555555555"
+        val params = buildJsonObject { put("payment_id", id) }
+        var opened = 0
+        var afterPreview: () -> Unit = {}
+        val subject = controller(this, openPayment = { paymentId, appId, verifyPortal ->
+            assertEquals(id, paymentId)
+            assertEquals(original.appId, appId)
+            afterPreview()
+            verifyPortal()
+            opened++
+        })
+        assertEquals(JsonPrimitive(true), subject.request("openPayment", params)["opened"])
+        afterPreview = { game = original.copy(portalRevision = original.portalRevision + 1) }
+        assertEquals("portal_changed", assertFailsWith<GamePortalException> { subject.request("openPayment", params) }.code)
+        game = original
+        afterPreview = subject::onDocumentChanged
+        assertEquals("payment_portal_unavailable", assertFailsWith<GamePortalException> {
+            subject.request("openPayment", params)
+        }.code)
+        afterPreview = { current = false }
+        assertEquals("payment_portal_unavailable", assertFailsWith<GamePortalException> {
+            subject.request("openPayment", params)
+        }.code)
+        assertEquals(1, opened)
+    }
+
+    @Test fun insecurePortalCannotOpenPayments() = runTest {
+        val subject = controller(this, approved = original.copy(portalUrl = "http://game.example/portal"),
+            openPayment = { _, _, _ -> fail("HTTP portal reached payment controller") })
+        val params = buildJsonObject { put("payment_id", "22222222-2222-3333-4444-555555555555") }
+        assertEquals("payment_https_required", assertFailsWith<GamePortalException> {
+            subject.request("openPayment", params)
+        }.code)
+    }
 
     private fun join(id: String = "request-one", server: String = "main", anonymous: JsonElement? = null) = buildJsonObject {
         put("server_id", server)

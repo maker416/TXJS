@@ -11,6 +11,7 @@ import io.github.rwpp.content.PortalExpansionHandle
 import io.github.rwpp.content.PortalExpansionKey
 import io.github.rwpp.net.ConnectionFailure
 import io.github.rwpp.net.games.*
+import io.github.rwpp.net.payment.PaymentRules
 import io.github.rwpp.platform.GamePortalBridge
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -58,6 +59,9 @@ internal class GamePortalController(
     private val onExpansionJoinBlocked: (String) -> Unit = {},
     private val onExpansionChanged: () -> Unit = {},
     private val foreground: () -> Boolean = { true },
+    private val openPayment: suspend (String, String, suspend () -> Unit) -> Unit = { _, _, _ ->
+        throw GamePortalException("payment_portal_unavailable")
+    },
 ) : GamePortalBridge {
     override val origin: String = requireNotNull(onlineGamePortalOrigin(approved.portalUrl))
     override val generation: String = UUID.randomUUID().toString()
@@ -117,6 +121,24 @@ internal class GamePortalController(
                 }) } }
             }
             "getExpansionStatus" -> expansionStatus
+            "openPayment" -> {
+                val paymentId = params.text("payment_id").orEmpty()
+                if (!PaymentRules.validId(paymentId)) throw GamePortalException("invalid_payment_id")
+                if (!origin.startsWith("https://")) throw GamePortalException("payment_https_required")
+                val currentDocument = document.get()
+                fun checkDocument() {
+                    if (document.get() != currentDocument || !isInteractive() || mutable.value.attempt != null) {
+                        throw GamePortalException("payment_portal_unavailable")
+                    }
+                }
+                checkDocument()
+                openPayment(paymentId, approved.appId) {
+                    checkDocument()
+                    fresh()
+                    checkDocument()
+                }
+                buildJsonObject { put("opened", true) }
+            }
             "joinServer" -> startJoin(params)
             "cancelJoin" -> {
                 val id = params.text("request_id") ?: throw GamePortalException("invalid_request")

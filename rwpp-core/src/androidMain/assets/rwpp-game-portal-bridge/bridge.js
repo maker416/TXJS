@@ -18,7 +18,7 @@
     const page = window.wrappedJSObject;
     if (!page || !page.Promise || !page.Object) return;
     const api = createRWGame(transport), output = new page.Object();
-    for (const method of ['getPlayer', 'authorize', 'getServers', 'getExpansionStatus', 'joinServer', 'cancelJoin']) {
+    for (const method of ['getPlayer', 'authorize', 'getServers', 'getExpansionStatus', 'joinServer', 'cancelJoin', 'openPayment']) {
       exportFunction((arg) => new page.Promise(exportFunction((resolve, reject) => {
         let safe;
         try {
@@ -26,6 +26,7 @@
           else if (arg && typeof arg === 'object') {
             if (method === 'authorize') safe = { nonce: arg.nonce };
             else if (method === 'joinServer') safe = { serverId: arg.serverId, requestId: arg.requestId, anonymous: arg.anonymous };
+            else if (method === 'openPayment') safe = { paymentId: arg.paymentId };
             else if (method === 'getExpansionStatus') safe = {};
             else safe = { requestId: arg.requestId };
           }

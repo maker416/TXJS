@@ -71,9 +71,9 @@ internal fun PaymentDialog(onShopDismiss: () -> Unit = {}, onBindEmail: () -> Un
     AnimatedAlertDialog(
         visible = state.visible,
         onDismissRequest = {
-            val returnToShop = state.openedFromShop
+            val closeAccount = state.openedFromShop || state.portalAppId != null
             PaymentController.close()
-            if (returnToShop) onShopDismiss()
+            if (closeAccount) onShopDismiss()
         },
         // Closing cancels UI requests only; an accepted payment remains queryable by its original ID.
         enableDismiss = true,

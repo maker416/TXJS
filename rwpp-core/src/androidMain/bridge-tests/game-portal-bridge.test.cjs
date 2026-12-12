@@ -100,6 +100,23 @@ test('join forwards an explicit anonymous boolean and rejects invalid values bef
   }
 });
 
+test('Android payment bridge forwards only the order ID and exposes only the native acknowledgement', async () => {
+  const p = fixture();
+  p.receive({ type: 'init', origin: 'https://game.example' });
+  const initialCount = p.sent.length;
+  await assert.rejects(p.page.rwGame.openPayment({ paymentId: 'bad-id' }));
+  assert.equal(p.sent.length, initialCount);
+
+  const paymentId = 'abdf1b40-70c4-4fe6-80c3-5e0bde5e3980';
+  const result = p.page.rwGame.openPayment({ paymentId, appId: 'other-app', points: 1, pin: 'unused' });
+  await new Promise(resolve => setImmediate(resolve));
+  const envelope = p.sent.at(-1).payload;
+  p.receive({ type: 'reply', payload: { v: 1, id: envelope.id, ok: true, result: { opened: true, token: 'must-not-expose' } } });
+  assert.equal(envelope.method, 'openPayment');
+  assert.deepEqual(JSON.parse(JSON.stringify(envelope.params)), { payment_id: paymentId });
+  assert.deepEqual(await result, { opened: true });
+});
+
 test('desktop injected SDK has valid syntax, only installs in main frame, and uses the dedicated router', async () => {
   const nativeSource = fs.readFileSync(path.join(__dirname, '../../desktopMain/kotlin/io/github/rwpp/platform/GamePortalBrowser.desktop.kt'), 'utf8');
   const injection = nativeSource.split('internal fun gamePortalDesktopInjection(): String = """')[1].split('""".trimIndent()')[0].replace('${GamePortalBrowserSDK.source}', sdk);

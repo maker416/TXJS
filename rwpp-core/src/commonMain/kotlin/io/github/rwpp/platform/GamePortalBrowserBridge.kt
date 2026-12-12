@@ -9,6 +9,7 @@ package io.github.rwpp.platform
 
 import io.github.rwpp.net.games.GamePortalException
 import io.github.rwpp.net.games.onlineGamePortalOrigin
+import io.github.rwpp.net.payment.PaymentRules
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -82,6 +83,7 @@ internal class GamePortalBrowserDispatcher(private val binding: GamePortalBridge
         val allowedFields = when (method) {
             "getPlayer", "getServers", "getExpansionStatus" -> emptySet()
             "authorize" -> setOf("nonce")
+            "openPayment" -> setOf("payment_id")
             "joinServer" -> setOf("server_id", "request_id", "anonymous")
             "cancelJoin" -> setOf("request_id")
             else -> return failure("unsupported_method", "Unsupported game portal method")
@@ -90,6 +92,10 @@ internal class GamePortalBrowserDispatcher(private val binding: GamePortalBridge
         if (method == "authorize") {
             val nonce = (params["nonce"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull.orEmpty()
             if (!nonce.matches(Regex("[A-Za-z0-9_-]{32,128}"))) return failure("invalid_nonce", "Invalid website nonce")
+        }
+        if (method == "openPayment") {
+            val paymentId = (params["payment_id"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull.orEmpty()
+            if (!PaymentRules.validId(paymentId)) return failure("invalid_payment_id", "An official payment ID is required")
         }
         val accepted = synchronized(acceptedIDs) { acceptedIDs.size < 1024 && acceptedIDs.add(id) }
         if (!accepted) return failure("duplicate_request", "Duplicate or excessive bridge request")

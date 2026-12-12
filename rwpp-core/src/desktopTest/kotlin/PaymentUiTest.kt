@@ -20,6 +20,7 @@ import io.github.rwpp.i18n.reloadI18n
 import io.github.rwpp.logger
 import io.github.rwpp.net.Net
 import io.github.rwpp.net.account.AccountUser
+import io.github.rwpp.net.payment.PaymentApiException
 import io.github.rwpp.ui.PaymentDialog
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.resetMain
@@ -47,6 +48,7 @@ import kotlin.test.*
 @OptIn(ExperimentalTestApi::class, ExperimentalCoroutinesApi::class)
 class PaymentUiTest {
     private val id = "11111111-2222-3333-4444-555555555555"
+    private val appId = "22222222-2222-2222-2222-222222222222"
     private lateinit var server: MockWebServer
     private var oldPlatformUrl: String? = null
     private val captured = CopyOnWriteArrayList<Pair<String, String>>()
@@ -75,7 +77,7 @@ class PaymentUiTest {
                     path.startsWith("/api/v1/client/payments/") -> {
                         if (holdOrder) { entered.countDown(); release.await(8, TimeUnit.SECONDS) }
                         if (path.endsWith("/confirm")) paid = true
-                        """{"code":"ok","data":{"id":"$id","app_id":"22222222-2222-2222-2222-222222222222","app_name":"测试收款应用","subject":"测试道具","payer_account_id":"123","point_type_id":1,"points":100,"status":"${if (paid) "succeeded" else "pending"}","expires_at":1900000000}}"""
+                        """{"code":"ok","data":{"id":"$id","app_id":"$appId","app_name":"测试收款应用","subject":"测试道具","payer_account_id":"123","point_type_id":1,"points":100,"status":"${if (paid) "succeeded" else "pending"}","expires_at":1900000000}}"""
                     }
                     else -> return MockResponse().setResponseCode(404)
                 }
@@ -147,6 +149,28 @@ class PaymentUiTest {
         assertEquals(1, captured.count { it.first.endsWith("/confirm") })
         assertTrue(captured.first { it.first.endsWith("/confirm") }.second.contains("ticket"))
         assertFalse(captured.first { it.first.endsWith("/confirm") }.second.contains("001234"))
+    }
+
+    @Test fun portalPaymentOpensExistingConfirmationOnlyForItsOwnApp() = runDesktopComposeUiTest(width = 760, height = 900) {
+        passwordSet = true
+        setContent { KoinContext(appKoin) { MaterialTheme { PaymentDialog {} } } }
+        runBlocking {
+            val foreign = assertFailsWith<PaymentApiException> {
+                PaymentController.openFromPortal(id, "99999999-9999-9999-9999-999999999999") {}
+            }
+            assertEquals("payment_not_found", foreign.code)
+            assertFalse(PaymentController.state.value.visible)
+            PaymentController.openFromPortal(id, appId) {}
+        }
+        waitUntil(timeoutMillis = 10000) { onAllNodesWithText("测试道具").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithText("支付 100 积分").assertExists()
+        onNodeWithText("确认支付").assertIsNotEnabled()
+        assertFalse(paid)
+        assertTrue(captured.none { it.first.endsWith("/confirm") || it.first == "/api/v1/payment-authorizations" })
+        onNodeWithContentDescription("六位数字支付密码").performTextInput("001234")
+        onNodeWithText("确认支付").performClick()
+        waitUntil(timeoutMillis = 10000) { onAllNodesWithText("支付成功，积分已扣除。").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(1, captured.count { it.first.endsWith("/confirm") })
     }
 
     @Test fun logoutCancelsAnInflightOrderAndLateResponsesCannotRestoreIt() = runDesktopComposeUiTest(width = 500, height = 800) {

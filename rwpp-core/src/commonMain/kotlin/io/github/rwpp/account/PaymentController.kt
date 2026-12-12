@@ -23,6 +23,7 @@ import java.util.concurrent.atomic.AtomicLong
 data class PaymentUiState(
     val visible: Boolean = false,
     val openedFromShop: Boolean = false,
+    val portalAppId: String? = null,
     val instance: Long = 0,
     val paymentId: String = "",
     val order: ClientPayment? = null,
@@ -42,8 +43,9 @@ object PaymentController {
     private val mutable = MutableStateFlow(PaymentUiState())
     val state: StateFlow<PaymentUiState> = mutable
     // Only a non-secret order/account reference survives the email-bind re-login, never credentials.
-    private data class PendingLogin(val paymentId: String, val accountId: String, val fromShop: Boolean)
+    private data class PendingLogin(val paymentId: String, val accountId: String, val fromShop: Boolean, val portalAppId: String?)
     @Volatile private var resumeAfterLogin: PendingLogin? = null
+    private var portalOpening = false
 
     private data class Identity(
         val session: AccountSessionSnapshot,
@@ -74,11 +76,48 @@ object PaymentController {
     }
 
     fun open(paymentId: String = "", passwordOnly: Boolean = false, fromShop: Boolean = false) {
+        openDialog(paymentId, passwordOnly, fromShop, null)
+    }
+
+    private fun openDialog(paymentId: String, passwordOnly: Boolean, fromShop: Boolean, portalAppId: String?) {
         resumeAfterLogin = null
         onAccountInvalidated()
-        mutable.value = PaymentUiState(visible = true, instance = epoch.get(), paymentId = paymentId, openedFromShop = fromShop)
+        mutable.value = PaymentUiState(visible = true, instance = epoch.get(), paymentId = paymentId,
+            openedFromShop = fromShop, portalAppId = portalAppId)
         if (paymentId.isNotBlank()) load(paymentId) else if (passwordOnly) editPassword()
     }
+
+    internal suspend fun openFromPortal(paymentId: String, appId: String, verifyPortal: suspend () -> Unit) =
+        withContext(Dispatchers.Main.immediate) {
+            if (!PaymentRules.validId(paymentId)) throw PaymentApiException("invalid_payment_id")
+            if (portalOpening || mutable.value.visible) throw PaymentApiException("payment_busy")
+            val caller = identity()
+            val generation = epoch.get()
+            portalOpening = true
+            try {
+                val (security, platform) = clients(caller)
+                val order = requirePortalApp(platform.order(caller.session.token, paymentId, caller.accountId), appId)
+                if (!current(caller, generation)) throw PaymentApiException("payment_portal_unavailable")
+                val status = security.status(caller.session.token)
+                verifyPortal()
+                if (!current(caller, generation)) throw PaymentApiException("payment_portal_unavailable")
+                resumeAfterLogin = null
+                val instance = epoch.incrementAndGet()
+                mutable.value = PaymentUiState(visible = true, instance = instance, paymentId = paymentId,
+                    order = order, security = status, portalAppId = appId)
+                requestJob = scope.launch {
+                    try {
+                        pollIfProcessing(caller, platform, instance)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        if (current(caller, instance)) mutable.value = mutable.value.copy(error = errorKey(error))
+                    }
+                }
+            } finally {
+                portalOpening = false
+            }
+        }
 
     fun close() {
         resumeAfterLogin = null
@@ -87,7 +126,7 @@ object PaymentController {
 
     fun prepareEmailBinding() {
         val order = mutable.value.order
-        resumeAfterLogin = order?.let { PendingLogin(it.id, it.payerAccountId, mutable.value.openedFromShop) }
+        resumeAfterLogin = order?.let { PendingLogin(it.id, it.payerAccountId, mutable.value.openedFromShop, mutable.value.portalAppId) }
         onAccountInvalidated()
     }
 
@@ -95,7 +134,9 @@ object PaymentController {
         val pending = resumeAfterLogin ?: return
         val account = AccountSession.user?.accountId ?: return
         resumeAfterLogin = null
-        if (pending.accountId == account && AccountSession.loggedIn) open(pending.paymentId, fromShop = pending.fromShop)
+        if (pending.accountId == account && AccountSession.loggedIn) {
+            openDialog(pending.paymentId, false, pending.fromShop, pending.portalAppId)
+        }
     }
 
     fun onAccountInvalidated() {
@@ -142,13 +183,14 @@ object PaymentController {
     }
 
     fun load(paymentId: String) {
-        if (!PaymentRules.validId(paymentId)) {
+        val state = mutable.value
+        if (!PaymentRules.validId(paymentId) || (state.portalAppId != null && state.paymentId != paymentId)) {
             mutable.value = mutable.value.copy(error = "payment_invalid_id")
             return
         }
         mutable.value = mutable.value.copy(paymentId = paymentId, order = null, editor = null)
         action { i, security, platform, generation ->
-            val order = platform.order(i.session.token, paymentId, i.accountId)
+            val order = requirePortalApp(platform.order(i.session.token, paymentId, i.accountId), state.portalAppId)
             val status = security.status(i.session.token)
             if (!current(i, generation)) return@action
             mutable.value = mutable.value.copy(order = order, security = status)
@@ -157,10 +199,11 @@ object PaymentController {
     }
 
     fun refresh() {
-        val id = mutable.value.paymentId
+        val state = mutable.value
+        val id = state.paymentId
         if (!PaymentRules.validId(id)) return
         action { i, security, platform, generation ->
-            val order = platform.order(i.session.token, id, i.accountId)
+            val order = requirePortalApp(platform.order(i.session.token, id, i.accountId), state.portalAppId)
             val status = security.status(i.session.token)
             if (!current(i, generation)) return@action
             mutable.value = mutable.value.copy(order = order, security = status)
@@ -199,14 +242,15 @@ object PaymentController {
     }
 
     fun confirm(password: String) {
-        val order = mutable.value.order ?: return
-        if (order.status != "pending" || !PaymentRules.validPin(password) || mutable.value.security?.hasPassword != true) return
+        val state = mutable.value
+        val order = state.order ?: return
+        if (order.status != "pending" || !PaymentRules.validPin(password) || state.security?.hasPassword != true) return
         action { i, security, platform, generation ->
             val authorization = security.authorize(i.session.token, order.id, password)
             if (!current(i, generation)) return@action
             mutable.value = mutable.value.copy(order = order.copy(status = "processing"))
             try {
-                val result = platform.confirm(i.session.token, order.id, i.accountId, authorization.ticket)
+                val result = requirePortalApp(platform.confirm(i.session.token, order.id, i.accountId, authorization.ticket), state.portalAppId)
                 if (current(i, generation)) mutable.value = mutable.value.copy(order = result)
             } catch (error: IOException) {
                 if (current(i, generation)) mutable.value = mutable.value.copy(notice = "payment_processing")
@@ -223,9 +267,16 @@ object PaymentController {
         repeat(30) {
             if (!current(i, generation) || mutable.value.order?.status !in setOf("preparing", "processing", "closing")) return
             delay(2000)
-            val result = platform.order(i.session.token, mutable.value.paymentId, i.accountId)
+            if (!current(i, generation)) return
+            val state = mutable.value
+            val result = requirePortalApp(platform.order(i.session.token, state.paymentId, i.accountId), state.portalAppId)
             if (!current(i, generation)) return
             mutable.value = mutable.value.copy(order = result)
         }
+    }
+
+    private fun requirePortalApp(order: ClientPayment, appId: String?): ClientPayment {
+        if (appId != null && order.appId != appId) throw PaymentApiException("payment_not_found", 404)
+        return order
     }
 }

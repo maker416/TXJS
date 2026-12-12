@@ -110,7 +110,9 @@ class GamePortalBrowserNativeTest {
                 diagnostic({loaded:true});
                 setTimeout(()=>diagnostic({bridge:typeof window.rwGame,query:typeof window.rwGameQuery}),2000);
                 async function start(){const player=await rwGame.getPlayer(),servers=await rwGame.getServers();
-                  const auth=await rwGame.authorize({nonce:'a'.repeat(64)});await report('$marker',{bridge:typeof rwGame,player,servers,auth,requestCookies:${JsonPrimitive(requestCookies)}});
+                  const auth=await rwGame.authorize({nonce:'a'.repeat(64)});
+                  const payment=await rwGame.openPayment({paymentId:'11111111-2222-3333-4444-555555555555'});
+                  await report('$marker',{bridge:typeof rwGame,player,servers,auth,payment,requestCookies:${JsonPrimitive(requestCookies)}});
                   const iframe=document.createElement('iframe');iframe.src='/frame';document.body.appendChild(iframe);
                   const popup=window.open('about:blank','portal-bridge-test');
                   fetch('/probe',{method:'POST',body:JSON.stringify({marker:'popup',bridge:popup?typeof popup.rwGame:'blocked',closed:popup?popup.closed:true})});
@@ -155,6 +157,10 @@ class GamePortalBrowserNativeTest {
             override suspend fun request(method: String, params: JsonObject): JsonObject = when (method) {
                 "getPlayer" -> buildJsonObject { put("account_id", "123456789012345678"); put("nickname", "测试玩家") }
                 "authorize" -> buildJsonObject { put("code", "one-use-native-test"); put("expires_at", 1800000000); put("game_app_id", "game-native-test") }
+                "openPayment" -> {
+                    assertEquals(buildJsonObject { put("payment_id", "11111111-2222-3333-4444-555555555555") }, params)
+                    buildJsonObject { put("opened", true) }
+                }
                 "getServers" -> Json.parseToJsonElement("""{"servers":[{"server_id":"server-1","name":"一区","available":true,"online":true,"current_players":1,"max_players":10,"closed_message":"","endpoint":"must-not-expose"}]}""") as JsonObject
                 else -> error("Unexpected method")
             }
@@ -227,6 +233,7 @@ class GamePortalBrowserNativeTest {
                 assertEquals(JsonPrimitive(null as String?), found["local"])
                 assertEquals(JsonPrimitive(null as String?), found["indexed"])
                 assertEquals("123456789012345678", (found["player"] as JsonObject)["accountId"]?.jsonPrimitive?.content)
+                assertEquals(buildJsonObject { put("opened", true) }, found["payment"])
                 assertTrue(!found.toString().contains("must-not-expose"))
                 assertEquals("undefined", probe("frame")["bridge"]?.jsonPrimitive?.content)
                 probe("frame-denied")

@@ -88,6 +88,26 @@ class GamePortalBrowserBridgeTest {
         assertEquals(JsonPrimitive(true), binding.received?.get("anonymous"))
     }
 
+    @Test fun paymentBridgeAcceptsOnlyAnOrderIdFromTheTrustedMainFrame() = runTest {
+        val binding = Binding()
+        val dispatcher = GamePortalBrowserDispatcher(binding)
+        val url = "https://game.example/portal"
+        val epoch = dispatcher.beginDocument(url)
+        val paymentId = "11111111-2222-3333-4444-555555555555"
+        fun request(id: String, params: String) =
+            """{"v":1,"id":"$id","method":"openPayment","params":$params}"""
+        val valid = request("pay-1", """{"payment_id":"$paymentId"}""")
+        assertNull(dispatcher.dispatch(valid, url, false, epoch))
+        assertNull(dispatcher.dispatch(valid, "https://other.example/portal", true, epoch))
+        val missing = dispatcher.dispatch(request("pay-2", "{}"), url, true, epoch)
+        assertTrue(missing!!.contains("invalid_payment_id"))
+        val forged = dispatcher.dispatch(request("pay-3", """{"payment_id":"$paymentId","points":1}"""), url, true, epoch)
+        assertTrue(forged!!.contains("invalid_request"))
+        assertEquals(0, binding.calls)
+        assertTrue(dispatcher.dispatch(valid, url, true, epoch)!!.contains("\"ok\":true"))
+        assertEquals(buildJsonObject { put("payment_id", paymentId) }, binding.received)
+    }
+
     @Test fun expansionStatusUsesTheTrustedBridgeAndRejectsUnexpectedParameters() = runTest {
         val binding = Binding()
         val dispatcher = GamePortalBrowserDispatcher(binding)

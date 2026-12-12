@@ -45,6 +45,14 @@ function createRWGame(transport) {
       if (!own(options) || typeof options.nonce !== 'string' || options.nonce.length < 32 || options.nonce.length > 128) return Promise.reject(Object.assign(new Error('A website nonce is required'), { code: 'invalid_nonce' }));
       return invoke('authorize', { nonce: options.nonce }).then(value => ({ code: value.code, expires_at: value.expires_at, game_app_id: value.game_app_id }));
     },
+    openPayment: options => {
+      const paymentId = own(options) ? options.paymentId : undefined;
+      if (typeof paymentId !== 'string' || paymentId.length !== 36 ||
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(paymentId)) {
+        return Promise.reject(Object.assign(new Error('An official payment ID is required'), { code: 'invalid_payment_id' }));
+      }
+      return invoke('openPayment', { payment_id: paymentId }).then(result => ({ opened: result?.opened === true }));
+    },
     getServers: () => invoke('getServers', {}).then(result => result.servers.map(server => ({
       serverId: server.server_id, name: server.name, available: server.available, online: server.online,
       currentPlayers: server.current_players, maxPlayers: server.max_players, closedMessage: server.closed_message,
