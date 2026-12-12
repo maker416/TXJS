@@ -355,7 +355,7 @@ class DirectJoinReservationTest {
         override suspend fun download(descriptor: NetworkModDescriptor, stagingDirectory: File?) =
             error("Reservation must not download mods")
 
-        override suspend fun reserve(scope: String, token: ByteArray): DirectModLease {
+        override suspend fun reserve(scope: String, token: ByteArray, contentRevision: String): DirectModLease {
             assertEquals(SCOPE, scope)
             reserves += CredentialCall(scope, token.copyOf())
             tokenReferences += token

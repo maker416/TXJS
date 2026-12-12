@@ -101,7 +101,7 @@ internal object PortalExpansionSync {
         checkApproval()
         if (!isPublicExpansionSyncEndpoint(key.endpoint)) throw IOException("Invalid expansion sync endpoint")
         val endpoint = requireNotNull(DirectJoinEndpoint.parseOrNull(key.endpoint))
-        val transport = DirectModSyncClient(endpoint, appKoin.get<NetworkModCache>(), preferredProtocolVersion = 4)
+        val transport = DirectModSyncClient(endpoint, appKoin.get<NetworkModCache>())
         val artifact = requirePortalExpansionManifest(transport.getManifest(), key)
         val peer = transport.peerEndpoint?.let(DirectJoinEndpoint::parseOrNull)
         if (peer == null || peer.port != endpoint.port ||
@@ -187,7 +187,7 @@ internal object PortalExpansionSync {
 
 internal fun requirePortalExpansionManifest(manifest: DirectModManifest, key: PortalExpansionKey) =
     manifest.artifact?.takeIf {
-        manifest.protocolVersion == 4 && manifest.capabilities and DIRECT_SYNC_ONLY_CAPABILITY != 0 &&
+        manifest.capabilities and DIRECT_SYNC_ONLY_CAPABILITY != 0 &&
             !manifest.lobby && manifest.phase == "unavailable" && manifest.status == "ready" &&
             manifest.gameVersion == gameVersion.toString() && manifest.hostUnitsChecksum == -1L &&
             manifest.contentRevision == key.binding.sha256 &&

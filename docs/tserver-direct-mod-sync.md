@@ -1,89 +1,85 @@
-# TServer 同端口模组直连同步 v1
+# TServer 同端口模组同步 Direct v4
 
-> 当前客户端优先使用 [Direct v2：同步期间真实槽位预约](tserver-direct-mod-sync-v2.md)。本文记录 v1 兼容格式；v1 不预留游戏槽位，不能保证下载完成后仍有位置。只有对端尚未识别 v2 时才可继续探测 v1，合法 v2 响应之后的错误不能通过降级绕过。
+客户端使用独立 TCP 连接访问游戏端口上的 Direct 服务，每条连接处理一项请求。普通模组房从清单按需下载独立模组，网游扩展房使用同一协议分发完整 ZIP。准备完毕后另开原版游戏连接，继续执行原版的版本、密码、单位校验及玩家注册。
 
-本实现用于 TXJS 客户端与独立 TServer 之间的模组同步。客户端先在目标游戏 TCP 地址完成模组同步，再建立原版游戏连接；同步不写入游戏连接、不增加游戏包号，也不跳过原版握手校验。
+## 探测和回落
 
-## 与旧文档的关系
+手动 IP、列表直连、收藏和邀请共用加入流程，地址省略端口时使用 `5123`。客户端对可探测的主机和端口发一次初始 `TXJSMD4\n` 清单请求。若未收到可识别的 Direct 响应，普通加入继续走现有流程。有 relaymod 房间标识时先预检，没有时直接发起原版游戏连接。要求网游扩展的加入需要可用的 Direct 清单，探测未识别时提示加入失败。短码、中继地址及快速建房指令沿用对应入口。
 
-`Mod同步与TXJS协议兼容.md` 描述的是 TServer 独立 HTTP 端口上的 relaymod 兼容接口，需要列表 `server_id` 和单独的同步地址。该接口继续保留。
+客户端已停止探测 Direct v1–v3。收到可识别的 Direct `ERROR` 会报告对应错误。识别 Direct 后发生的非法响应、房间变化、下载或重载错误同样终止本次加入。
 
-TServer 的 `外部接口-RWJS模组同步协议v1.md` 是同游戏端口 HTTP 草案。本次采用客户端已经具备的二进制 `TXJSMD1\n` 协议，保留草案中“服务端直接提供、同 TCP 端口、进房前完成、内容寻址、独立 IO”的目标，并增加手输 IP 自动发现和单次下载任务内的断线续传。它不是该 HTTP 草案的 wire 实现。
+TServer 通过 `mods.sync.enabled=true` 提供 Direct，无需在客户端增加 `modSyncApiUrls`。`mods.sync.http.enabled=false` 会关闭独立 HTTP 同步端口及依赖它的列表接口，可使用现有房间目录服务或手动地址。relaymod 走独立的 HTTP 服务。 [模组同步架构](../AGENTS.md#模组同步带外方案)
 
-TServer 配置 `mods.sync.enabled=true` 即启用 Direct。只需 Direct 时可设 `mods.sync.http.enabled=false` 关闭旧的独立 HTTP 端口；客户端无需修改 `modSyncApiUrls`，直接使用游戏的主机和 TCP 端口。此时依赖旧 HTTP 的列表服务也会关闭，房间列表需继续使用已有目录服务或改用手动直连。
+## 同步、预约和游戏注册
 
-## 加入流程
+1. 获取清单并验证游戏版本、房间 scope、状态及内容。加入等待中的房间时，先发送 `RESERVE` 为当前 scope 预约一个实际槽位，续租覆盖下载、应用和注册。
+2. 普通模组房通过名称、大小及 SHA-256 匹配本地模组或已验证的缓存，只下载缺失项。下载完复核清单，再应用精确的启用集合，空清单也会关闭多余模组。已成功加载的内容快照与清单一致时可复用，否则沿用平台的 `modReload(forceImmediate=true)`。核对实际启用集和可用的服务端核心单位 checksum，保持两端原版初始化时的稳定校验缓存，再复核清单。
+3. 扩展房按 SHA-256 下载完整 ZIP，或复用提前加载且与当前区服清单一致的包。客户端验证内容、应用整套资源并核对官方 checksum 后，发送当前修订的 `CONTENT_READY`，再复核清单。普通模组房预约时提交空修订，扩展房预约时提交完整 ZIP 的 SHA-256。 [网游扩展包制作与接入](网游扩展包制作与接入.md)
+4. 客户端连接原版游戏 socket，把预约 token 的 64 个小写十六进制字符填入包 160 的已有 query 字段，格式为 `txjsmd4_<token>`。客户端在打开房间界面前轮询 `RENEW`，收到 `admitted` 表示真实玩家已完成注册。准入等待最多 30 秒。
+5. 取消和失败时，客户端停止续租、关闭同步连接并尽力发送 `RELEASE`。已经接入引擎但尚未打开房间的连接会断开。成功后也会清理预约，已注册的玩家继续由真实连接持有原槽位。
 
-1. 手动 IP、列表直连、收藏或邀请在统一 Loading 流程中解析实际主机和端口。默认端口 `5123`；短码和中继地址继续走原流程。
-2. 使用独立 TCP 连接发送 Direct 清单请求。只有初次探测尚未识别出合法 `MANIFEST` 或 `ERROR` 时才允许回落旧 relay。
-3. 校验协议版本、游戏协议版本（当前 `176`）、房间 scope、模组名称/大小/哈希及本地硬上限。大厅外或尚未 ready 时停止本次加入。
-4. 按内容匹配本地模组和已验证缓存，只下载缺失项。中途断流最多尝试三次，在本次任务的临时文件上用 offset 续传；取消本次任务会删除临时文件。
-5. 流式接收并校验完整 SHA-256，成功后才发布到网络模组缓存。清单中的名称只用于展示和模组匹配，文件通过哈希请求。
-6. 再取清单，确认仍是同一房间和同一内容；只有成功加载的内容快照与完整清单相同时才跳过解析，否则用普通 `modReload(forceImmediate=true)` 加载。空清单也会关闭多余模组。平台重载负责应用开关，不提前修改引擎状态。
-7. 检查本地启用集合与核心单位 checksum，并执行平台握手准备。两端均读取原版 init 时保存的稳定核心缓存（桌面 `l.z()`、Android `k.r()`），不以菜单地图下的实时模板值覆盖握手缓存。模组内容仍由文件 SHA-256、实际启用集合及原版自定义单位定义校验保证。
-8. 重载后第三次取清单，确认大厅、版本、scope 和内容仍有效，再建立原版游戏连接。游戏仍会检查满员、锁房、密码、版本和单位数据。
+`reserved` 表示槽位已为本次同步保留，`claimed` 表示挂接了在途原版握手，`admitted` 表示真实玩家已注册。TServer 通过同一容量账本处理普通玩家、同步预约及 AI，并用未完成的同步预约约束手动和自动开局。Direct 入房不创建 relay Presence。
 
-Direct 不创建 relay Presence，不调用房内保连接重载。首次识别 Direct 之后，网络错误、非法帧、文件缺失、哈希不符、房间变化和重载失败均终止本次加入。取消会关闭活动同步 Socket，后续步骤和游戏连接不会继续。
+## 对局恢复
+
+支持恢复及本轮结果查询的区服会在清单同时置位 capabilities 的低两位。真实注册成功后，客户端可请求绑定实际端点、服务端实例、房间和内容修订的恢复凭证。客户端在平台受保护存储可用时保存凭证，供重启后恢复同一对局。连接已有对局时，客户端使用此前保存的凭证和本地内容，生成本轮 16 字节随机 nonce，并把 `txjsmd4r_<secret>_<nonce>` 填入原版预注册 query。secret 为 64 个小写十六进制字符，nonce 为 32 个。`CHECK_RESUME` 只确认同 nonce 对应的真实注册，成功后由原版恢复对局。
 
 ## 线格式
 
-所有整数使用大端有符号 Java `DataInput/OutputStream` 编码。`string` 为 `int32 UTF-8字节数 + UTF-8字节`，不是 Java modified UTF-8；不得带 BOM 或非法 UTF-8。字符串最大 64 KiB。`lobby` 只能是单字节 `0` 或 `1`。
-
-每个请求单独建立 TCP 连接，先发八字节 ASCII 前缀：
-
-```text
-54 58 4a 53 4d 44 31 0a    TXJSMD1\n
-```
-
-随后请求和响应均为 `int32 payload_length + int32 kind + payload`。长度不包含两个 int32。响应不带 magic；服务端发送一帧后关闭连接，禁止额外尾随字节。
+每个请求先写入八字节前缀 `54 58 4a 53 4d 44 34 0a`（`TXJSMD4` 和一个 LF）。请求和响应接着各用一帧 `int32 payload_length + int32 kind + payload`，长度仅计 payload，响应省略 magic。整数采用大端编码。`string` 是 `int32` UTF-8 字节数和对应字节，最大 64 KiB。
 
 | kind | 名称 | payload |
 |---:|---|---|
-| 1 | GET_MANIFEST | 空，长度必须为 0 |
+| 1 | GET_MANIFEST | 空 |
 | 2 | MANIFEST | 见下文 |
-| 3 | GET_FILE | 32 字节原始 SHA-256 + int64 offset，长度必须为 40 |
+| 3 | GET_FILE | 32 字节 SHA-256 + int64 offset |
 | 4 | ERROR | string 错误码 |
-| 5 | FILE | int64 total_size + int64 offset + 32 字节原始 SHA-256 + 从 offset 开始的原始文件内容 |
+| 5 | FILE | int64 total_size + int64 offset + 32 字节 SHA-256 + 从 offset 开始的文件内容 |
+| 6 | RESERVE | string scope + 32 字节 token + string content_revision |
+| 7 | LEASE | string scope + int64 ttl_ms + int64 renew_after_ms + string state + int32 occupied_slots + int32 slot_limit + int32 reserved_slots |
+| 8 | RENEW | string scope + 32 字节 token |
+| 9 | RELEASE | string scope + 32 字节 token |
+| 10 | RELEASED | 空 |
+| 11 | ISSUE_RESUME | string scope + 32 字节 token |
+| 12 | RESUME_GRANT | string server_instance + 32 字节 secret |
+| 13 | CONTENT_READY | string scope + 32 字节 token + string content_revision |
+| 14 | CHECK_RESUME | string scope + 32 字节 secret + 16 字节 nonce |
 
-MANIFEST 按以下顺序编码：
+`MANIFEST` 字段顺序如下。
 
 ```text
-int32  protocol_version = 1
-string game_version     = "176"
-string scope            = 当前房间实例标识
-string status           = "ready"
-byte   lobby            = 1
+int32  protocol_version = 4
+string game_version
+string scope
+string status
+byte   lobby (0 或 1)
 int64  host_units_checksum
 int32  mod_count
 repeat mod_count:
     string name
     int64  size
     byte[32] sha256
+string server_instance
+string phase (lobby / match / unavailable)
+int32  capabilities
+string content_revision
+if content_revision 非空:
+    string artifact_name
+    string media_type
+    string version
+    int64  size
+    byte[32] sha256
 ```
 
-`scope` 必须非空且随房间实例更新。客户端比较 scope、协议/游戏版本、checksum 和完整模组数组。v1 的模组顺序参与复核，服务端必须保持稳定。checksum 是原版有符号 Int 扩展为 int64；`-1` 沿用现有 v1 的“不可用”哨兵，有理论值冲突，未来应通过新协议版本显式表示可用性。
+普通模组房的 `content_revision` 是空字符串且没有工件字段。扩展房的逐模组数组为空，清单提供单个工件，`content_revision` 等于完整 ZIP 的小写十六进制 SHA-256，媒体类型为 `application/vnd.rwjs.game-expansion+zip`。清单的位标志依次表示对局恢复（bit 0）、本轮恢复结果查询（bit 1）和独立下载端点（bit 2）。独立下载端点提供清单及文件，预约和原版注册访问游戏区服。
 
-FILE 的 payload_length 必须准确等于 `48 + total_size - offset`。offset 合法范围为 `[0, total_size]`。客户端检查总长度、offset、哈希、实际接收量和连接结束；不将整份文件装入内存。服务端只能返回当前 ready 清单中已登记的制品，不能按名称或外部路径读取文件。
-
-错误码固定为 `NO_ROOM`、`NOT_LOBBY`、`PREPARING`、`NOT_FOUND`、`BUSY`、`BAD_REQUEST`、`INTERNAL_ERROR`。这些是同步协议错误，不是原版游戏踢人消息。
-
-## 限制与兼容
-
-客户端硬上限：清单 1 MiB、256 个模组、单模组 512 MiB、累计 2 GiB；错误 payload 最大 16 KiB。TServer 可以配置更低的分发上限。所有连接、读取和服务端分类/发送均需受时间与并发预算约束。
-
-服务端在原版 TCP accept 入口识别前缀，支持 TCP 分片；非 Direct 的预读字节完整回放给原版引擎，UDP 不参与分流。同步请求使用独立工作线程，不能占用游戏 tick 或原版包处理线程。旧 HTTP 管理/Presence 路由不会通过二进制游戏端口暴露。
-
-v1 不预留游戏槽位，下载者不计入房间玩家人数，不提供下载期间聊天或自动等下一局。房间可能在最终检查与原版握手之间满员或开局，客户端照常显示原版拒绝原因。同步清单和文件为明文，SHA-256 保证与本次清单一致，不提供服务器身份认证。
-
-已完成的重载沿用平台的持久化语义：最终复核失败会阻止加入，但不会再次重载恢复进房前集合。解析或 OOM 触发 `GameStartSafety` 后必须保留重启门控，禁止为恢复选择而绕过门控或仅回写开关。
+`FILE` 的 `payload_length` 为 `48 + total_size - offset`。客户端流式下载，短暂断流时在本次任务内按 offset 续传，并在校验完整 SHA-256 后发布到缓存。客户端清单上限为 1 MiB，普通模组最多 256 项、单项 512 MiB、合计 2 GiB，扩展包上限 1 GiB。SHA-256 用于验证收到的文件与清单一致，传输沿用明文 TCP。
 
 ## 回归入口
 
 ```powershell
-.\gradlew.bat :rwpp-core-api:test --tests '*DirectModSync*'
-.\gradlew.bat :rwpp-core:desktopTest --tests '*DirectModSyncControllerTest'
+.\gradlew.bat :rwpp-core-api:test --tests '*Direct*'
+.\gradlew.bat :rwpp-core:desktopTest --tests '*Direct*'
 .\gradlew.bat :rwpp-android:testDebugUnitTest --tests '*AndroidCoreChecksumTest'
 .\gradlew.bat :rwpp-desktop:compileKotlin :rwpp-android:compileDebugKotlin
 ```
-
-控制器回归位于 `rwpp-core/src/desktopTest/kotlin/DirectModSyncControllerTest.kt`，由实际 `desktopTest` 任务运行。

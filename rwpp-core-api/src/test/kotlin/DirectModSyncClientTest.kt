@@ -17,6 +17,7 @@ import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.nio.file.Files
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
@@ -28,9 +29,11 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -46,7 +49,7 @@ class DirectModSyncClientTest {
 
     @Test
     fun readsManifestFromOneShortConnection() = runBlocking {
-        val manifest = DirectModManifest(1, "176", "instance-one", "ready", true, -123, emptyList())
+        val manifest = DirectModManifest(4, "176", "instance-one", "ready", true, -123, emptyList())
         withServer(handler = { socket ->
             assertManifestRequest(socket)
             socket.getOutputStream().apply { write(DirectModSyncProtocol.encodeManifest(manifest)); flush() }
@@ -56,8 +59,33 @@ class DirectModSyncClientTest {
     }
 
     @Test
+    fun silentServerReceivesOneV4ProbeBeforeFallingBack() = runBlocking<Unit> {
+        ServerSocket(0, 8, InetAddress.getByName("127.0.0.1")).use { listener ->
+            listener.soTimeout = 5_000
+            val probe = async(Dispatchers.IO) {
+                listener.accept().use { socket ->
+                    socket.soTimeout = 2_000
+                    assertManifestRequest(socket)
+                    assertEquals(-1, socket.getInputStream().read())
+                }
+            }
+            val transport = DirectModSyncClient(
+                DirectJoinEndpoint("127.0.0.1", listener.localPort), RecordingCache(),
+                probeReadTimeoutMillis = 150,
+            )
+
+            val failure = assertFailsWith<DirectModSyncUnsupportedException> { transport.getManifest() }
+
+            assertTrue(generateSequence<Throwable>(failure) { it.cause }.any { it is SocketTimeoutException })
+            probe.await()
+            listener.soTimeout = 150
+            assertFailsWith<SocketTimeoutException> { listener.accept().close() }
+        }
+    }
+
+    @Test
     fun aValidManifestFollowedByTrailingBytesCannotFallBack() = runBlocking {
-        val manifest = DirectModManifest(1, "176", "instance-one", "ready", true, 0, emptyList())
+        val manifest = DirectModManifest(4, "176", "instance-one", "ready", true, 0, emptyList())
         withServer(handler = { socket ->
             assertManifestRequest(socket)
             socket.getOutputStream().apply { write(DirectModSyncProtocol.encodeManifest(manifest) + 0); flush() }
@@ -76,7 +104,7 @@ class DirectModSyncClientTest {
             assertFailsWith<DirectModSyncUnsupportedException> { client(port, RecordingCache(), attempts = 1).getManifest() }
         }
 
-        val manifest = DirectModManifest(1, "176", "instance-one", "ready", true, 0, emptyList())
+        val manifest = DirectModManifest(4, "176", "instance-one", "ready", true, 0, emptyList())
         var requests = 0
         withServer(connections = 2, handler = { socket ->
             assertManifestRequest(socket)
@@ -109,103 +137,39 @@ class DirectModSyncClientTest {
     }
 
     @Test
-    fun v2NegotiationReservesRenewsAndReleasesWithTheSameSecret() = runBlocking {
-        val manifest = DirectModManifest(2, "176", "instance-v2", "ready", true, 123, emptyList())
+    fun v4ReservesRenewsAndReleasesWithTheSameSecret() = runBlocking {
+        val manifest = DirectModManifest(4, "176", "instance-v4", "ready", true, 123, emptyList())
         val token = ByteArray(32) { (it * 7).toByte() }
+        val leaseRequests = listOf(DirectModSyncProtocol.RESERVE, DirectModSyncProtocol.RENEW, DirectModSyncProtocol.RELEASE)
         var requests = 0
-        withServer(connections = 6, handler = { socket ->
-            if (requests < 2) {
-                val input = DataInputStream(socket.getInputStream())
-                assertContentEquals(if (requests++ == 0) DirectModSyncProtocol.MAGIC_V4 else DirectModSyncProtocol.MAGIC_V3, input.readNBytes(8))
-                DataOutputStream(socket.getOutputStream()).apply { writeInt(0); writeInt(106); flush() }
-            } else if (requests++ == 2) {
-                assertManifestRequest(socket, version = 2)
+        withServer(connections = leaseRequests.size + 1, handler = { socket ->
+            val requestIndex = requests++
+            if (requestIndex == 0) {
+                assertManifestRequest(socket)
                 socket.getOutputStream().apply { write(DirectModSyncProtocol.encodeManifest(manifest)); flush() }
             } else {
-                val expectedKind = when (requests) { 4 -> DirectModSyncProtocol.RESERVE; 5 -> DirectModSyncProtocol.RENEW; else -> DirectModSyncProtocol.RELEASE }
+                val expectedKind = leaseRequests[requestIndex - 1]
+                val reserving = expectedKind == DirectModSyncProtocol.RESERVE
+                val revisionLengthBytes = if (reserving) Int.SIZE_BYTES else 0
                 val input = DataInputStream(socket.getInputStream())
-                assertContentEquals(DirectModSyncProtocol.MAGIC_V2, input.readNBytes(8))
-                assertEquals(4 + manifest.scope.toByteArray().size + 32, input.readInt())
+                assertContentEquals(DirectModSyncProtocol.MAGIC_V4, input.readNBytes(8))
+                assertEquals(Int.SIZE_BYTES + manifest.scope.toByteArray().size + token.size + revisionLengthBytes, input.readInt())
                 assertEquals(expectedKind, input.readInt())
                 assertEquals(manifest.scope, input.readProtocolString())
-                assertContentEquals(token, input.readNBytes(32))
+                assertContentEquals(token, input.readNBytes(token.size))
+                if (reserving) assertEquals("", input.readProtocolString())
                 val response = if (expectedKind == DirectModSyncProtocol.RELEASE) DirectModSyncProtocol.encodeReleased()
                     else DirectModSyncProtocol.encodeLease(DirectModLease(manifest.scope, 45_000, 15_000,
                         if (expectedKind == DirectModSyncProtocol.RENEW) "admitted" else "reserved", 2, 10, 1))
                 socket.getOutputStream().apply { write(response); flush() }
             }
         }) { port ->
-            val transport = client(port, RecordingCache(), attempts = 1, version = null)
+            val transport = client(port, RecordingCache(), attempts = 1)
             assertEquals(manifest, transport.getManifest())
             assertEquals("reserved", transport.reserve(manifest.scope, token).state)
             assertEquals("admitted", transport.renew(manifest.scope, token).state)
             transport.release(manifest.scope, token)
         }
-    }
-
-    @Test
-    fun autoNegotiationUsesV1OnlyAfterUnrecognizedNewerProbes() = runBlocking {
-        val manifest = DirectModManifest(1, "176", "legacy", "ready", true, 0, emptyList())
-        var requests = 0
-        withServer(connections = 4, handler = { socket ->
-            val version = 4 - requests++
-            if (version > 1) {
-                val input = DataInputStream(socket.getInputStream())
-                assertContentEquals("TXJSMD$version\n".toByteArray(Charsets.US_ASCII), input.readNBytes(8))
-                DataOutputStream(socket.getOutputStream()).apply { writeInt(0); writeInt(106); flush() }
-            } else {
-                assertManifestRequest(socket, version = 1)
-                socket.getOutputStream().apply { write(DirectModSyncProtocol.encodeManifest(manifest)); flush() }
-            }
-        }) { port ->
-            val transport = client(port, RecordingCache(), attempts = 1, version = null)
-            assertEquals(manifest, transport.getManifest())
-            assertFailsWith<DirectModSyncUnsupportedException> { transport.reserve(manifest.scope, ByteArray(32)) }
-        }
-    }
-
-    @Test
-    fun authoritativeV2ErrorsNeverCauseAV1Probe() = runBlocking {
-        var requests = 0
-        withServer(connections = 3, handler = { socket ->
-            val version = 4 - requests++
-            val input = DataInputStream(socket.getInputStream())
-            assertContentEquals("TXJSMD$version\n".toByteArray(Charsets.US_ASCII), input.readNBytes(8))
-            if (version == 2) socket.getOutputStream().apply { write(DirectModSyncProtocol.encodeError(DirectModSyncErrorCode.ROOM_FULL)); flush() }
-            else DataOutputStream(socket.getOutputStream()).apply { writeInt(0); writeInt(106); flush() }
-        }) { port ->
-            val error = assertFailsWith<DirectModSyncServerException> {
-                client(port, RecordingCache(), attempts = 1, version = null).getManifest()
-            }
-            assertEquals(DirectModSyncErrorCode.ROOM_FULL, error.code)
-        }
-    }
-
-    @Test
-    fun downloadsUseTheNegotiatedV2Prefix() = runBlocking {
-        val bytes = ByteArray(8192) { (it * 19).toByte() }
-        val descriptor = NetworkModDescriptor.fromBytes("v2-file", bytes)
-        val manifest = DirectModManifest(2, "176", "instance-v2", "ready", true, 123, listOf(descriptor))
-        val cache = RecordingCache()
-        var requests = 0
-        withServer(connections = 4, handler = { socket ->
-            if (requests < 2) {
-                val input = DataInputStream(socket.getInputStream())
-                assertContentEquals(if (requests++ == 0) DirectModSyncProtocol.MAGIC_V4 else DirectModSyncProtocol.MAGIC_V3, input.readNBytes(8))
-                DataOutputStream(socket.getOutputStream()).apply { writeInt(0); writeInt(106); flush() }
-            } else if (requests++ == 2) {
-                assertManifestRequest(socket, version = 2)
-                socket.getOutputStream().apply { write(DirectModSyncProtocol.encodeManifest(manifest)); flush() }
-            } else {
-                assertRequest(socket, DirectModSyncProtocol.GET_FILE, descriptor, 0, version = 2)
-                socket.writeFile(descriptor, 0, bytes)
-            }
-        }) { port ->
-            val transport = client(port, cache, attempts = 1, version = null)
-            transport.getManifest()
-            transport.download(descriptor, tempDir())
-        }
-        assertContentEquals(bytes, cache.stored.single().readBytes())
     }
 
     @Test
@@ -406,10 +370,10 @@ class DirectModSyncClientTest {
         }
     }
 
-    private fun client(port: Int, cache: NetworkModCache, attempts: Int, readTimeout: Int = 5_000, version: Int? = 1) = DirectModSyncClient(
+    private fun client(port: Int, cache: NetworkModCache, attempts: Int, readTimeout: Int = 5_000) = DirectModSyncClient(
         DirectJoinEndpoint("127.0.0.1", port), cache,
         connectTimeoutMillis = 2_000, probeReadTimeoutMillis = 2_000,
-        downloadReadTimeoutMillis = readTimeout, maxAttempts = attempts, preferredProtocolVersion = version,
+        downloadReadTimeoutMillis = readTimeout, maxAttempts = attempts,
     )
 
     private suspend fun withServer(connections: Int = 1, handler: (Socket) -> Unit, block: suspend (Int) -> Unit) {
@@ -429,18 +393,18 @@ class DirectModSyncClientTest {
         }
     }
 
-    private fun assertRequest(socket: Socket, kind: Int, descriptor: NetworkModDescriptor, expectedOffset: Long?, version: Int = 1): Long {
+    private fun assertRequest(socket: Socket, kind: Int, descriptor: NetworkModDescriptor, expectedOffset: Long?): Long {
         val input = DataInputStream(socket.getInputStream())
-        assertContentEquals(if (version == 2) DirectModSyncProtocol.MAGIC_V2 else DirectModSyncProtocol.MAGIC, input.readNBytes(8))
+        assertContentEquals(DirectModSyncProtocol.MAGIC_V4, input.readNBytes(8))
         assertEquals(40, input.readInt())
         assertEquals(kind, input.readInt())
         assertEquals(descriptor.normalizedSha256, DirectModSyncProtocol.encodeSha256(input.readNBytes(32)))
         return input.readLong().also { if (expectedOffset != null) assertEquals(expectedOffset, it) }
     }
 
-    private fun assertManifestRequest(socket: Socket, version: Int = 1) {
+    private fun assertManifestRequest(socket: Socket) {
         val input = DataInputStream(socket.getInputStream())
-        assertContentEquals(if (version == 2) DirectModSyncProtocol.MAGIC_V2 else DirectModSyncProtocol.MAGIC, input.readNBytes(8))
+        assertContentEquals(DirectModSyncProtocol.MAGIC_V4, input.readNBytes(8))
         assertEquals(0, input.readInt())
         assertEquals(DirectModSyncProtocol.GET_MANIFEST, input.readInt())
     }

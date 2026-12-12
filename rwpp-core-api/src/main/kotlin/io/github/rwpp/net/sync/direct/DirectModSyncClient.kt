@@ -26,14 +26,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 interface DirectModSyncTransport {
-    val protocolVersion: Int? get() = null
     val peerEndpoint: String? get() = null
     suspend fun getManifest(): DirectModManifest
     suspend fun download(descriptor: NetworkModDescriptor, stagingDirectory: File? = null)
 
-    suspend fun reserve(scope: String, token: ByteArray): DirectModLease =
+    suspend fun reserve(scope: String, token: ByteArray, contentRevision: String = ""): DirectModLease =
         throw DirectModSyncUnsupportedException("Direct mod sync reservations are unavailable")
-    suspend fun reserveContent(scope: String, token: ByteArray, revision: String): DirectModLease = reserve(scope, token)
     suspend fun contentReady(scope: String, token: ByteArray, revision: String): DirectModLease =
         throw DirectModSyncUnsupportedException("Direct required content is unavailable")
     suspend fun issueResume(scope: String, token: ByteArray): DirectResumeGrant =
@@ -107,14 +105,10 @@ class DirectModSyncClient @JvmOverloads constructor(
     private val probeReadTimeoutMillis: Int = 3_000,
     private val downloadReadTimeoutMillis: Int = 60_000,
     private val maxAttempts: Int = 3,
-    private val preferredProtocolVersion: Int? = null,
 ) : DirectModSyncTransport {
     @Volatile
     private var recognizedProtocol = false
-    @Volatile
-    private var negotiatedProtocolVersion: Int? = preferredProtocolVersion
     @Volatile private var pinnedAddress: java.net.InetAddress? = null
-    override val protocolVersion: Int? get() = negotiatedProtocolVersion
     override val peerEndpoint: String? get() = pinnedAddress?.hostAddress?.let {
         if (':' in it) "[$it]:${endpoint.port}" else "$it:${endpoint.port}"
     }
@@ -124,23 +118,12 @@ class DirectModSyncClient @JvmOverloads constructor(
             "Direct mod sync timeouts must be positive"
         }
         require(maxAttempts > 0) { "Direct mod sync attempts must be positive" }
-        require(preferredProtocolVersion == null || preferredProtocolVersion in 1..4) { "Unsupported direct protocol version" }
     }
 
     override suspend fun getManifest(): DirectModManifest = withContext(Dispatchers.IO) {
-        val selected = negotiatedProtocolVersion
-        if (selected != null) return@withContext probeManifest(selected)
-        for (version in 4 downTo 1) {
-            try { return@withContext probeManifest(version) }
-            catch (error: DirectModSyncUnsupportedException) { if (version == 1) throw error }
-        }
-        throw DirectModSyncUnsupportedException("Direct mod sync is unavailable")
-    }
-
-    private suspend fun probeManifest(protocolVersion: Int): DirectModManifest {
-        return try {
+        try {
             withSocket(probeReadTimeoutMillis) { _, input, output ->
-                DirectModSyncProtocol.writeGetManifest(output, protocolVersion)
+                DirectModSyncProtocol.writeGetManifest(output)
                 input.mark(8)
                 val header = java.io.DataInputStream(input)
                 header.readInt()
@@ -148,40 +131,34 @@ class DirectModSyncClient @JvmOverloads constructor(
                 input.reset()
                 if (responseKind == DirectModSyncProtocol.MANIFEST || responseKind == DirectModSyncProtocol.ERROR) {
                     recognizedProtocol = true
-                    negotiatedProtocolVersion = protocolVersion
                 }
-                DirectModSyncProtocol.readManifest(input).also { manifest ->
-                    recognizedProtocol = true
-                    negotiatedProtocolVersion = protocolVersion
-                    if (manifest.protocolVersion != protocolVersion) throw IOException("Direct manifest protocol version mismatch")
+                DirectModSyncProtocol.readManifest(input).also {
                     if (input.read() != -1) throw IOException("Trailing bytes after direct manifest response")
                 }
             }
         } catch (error: CancellationException) {
             throw error
         } catch (error: DirectModSyncServerException) {
-            recognizedProtocol = true
-            negotiatedProtocolVersion = protocolVersion
             throw error
         } catch (error: Exception) {
             currentCoroutineContext().ensureActive()
-            // 只有尚未收到合法 MANIFEST/ERROR 时才允许上层回落 relay 或旧版 Direct。
+            // 只有尚未识别 Direct 响应时才允许上层走原有入房流程。
             if (recognizedProtocol) throw DirectModSyncException("Direct mod sync manifest request failed at $endpoint", error)
             throw DirectModSyncUnsupportedException("Direct mod sync is not available at $endpoint", error)
         }
     }
 
-    override suspend fun reserve(scope: String, token: ByteArray): DirectModLease = leaseRequest(DirectModSyncProtocol.RESERVE, scope, token)
-    override suspend fun reserveContent(scope: String, token: ByteArray, revision: String): DirectModLease = leaseRequest(DirectModSyncProtocol.RESERVE, scope, token, revision)
+    override suspend fun reserve(scope: String, token: ByteArray, contentRevision: String): DirectModLease =
+        leaseRequest(DirectModSyncProtocol.RESERVE, scope, token, contentRevision)
     override suspend fun contentReady(scope: String, token: ByteArray, revision: String): DirectModLease = leaseRequest(DirectModSyncProtocol.CONTENT_READY, scope, token, revision)
 
     override suspend fun renew(scope: String, token: ByteArray): DirectModLease = leaseRequest(DirectModSyncProtocol.RENEW, scope, token)
 
     private suspend fun leaseRequest(kind: Int, scope: String, token: ByteArray, revision: String = ""): DirectModLease = withContext(Dispatchers.IO) {
-        requireReservations()
+        requireRecognizedProtocol()
         val credential = token.copyOf()
         withSocket(probeReadTimeoutMillis) { _, input, output ->
-            DirectModSyncProtocol.writeLeaseRequest(output, kind, scope, credential, negotiatedProtocolVersion ?: 2, revision)
+            DirectModSyncProtocol.writeLeaseRequest(output, kind, scope, credential, revision)
             DirectModSyncProtocol.readLease(input, scope).also {
                 if (input.read() != -1) throw IOException("Trailing bytes after direct lease response")
             }
@@ -189,26 +166,25 @@ class DirectModSyncClient @JvmOverloads constructor(
     }
 
     override suspend fun release(scope: String, token: ByteArray) = withContext(Dispatchers.IO) {
-        requireReservations()
+        requireRecognizedProtocol()
         val credential = token.copyOf()
         withSocket(probeReadTimeoutMillis) { _, input, output ->
-            DirectModSyncProtocol.writeLeaseRequest(output, DirectModSyncProtocol.RELEASE, scope, credential, negotiatedProtocolVersion ?: 2)
+            DirectModSyncProtocol.writeLeaseRequest(output, DirectModSyncProtocol.RELEASE, scope, credential)
             DirectModSyncProtocol.readReleased(input)
             if (input.read() != -1) throw IOException("Trailing bytes after direct release response")
         }
     }
 
-    private fun requireReservations() {
-        if (!recognizedProtocol || (negotiatedProtocolVersion ?: 0) < DIRECT_MOD_SYNC_RESERVATION_PROTOCOL_VERSION) {
-            throw DirectModSyncUnsupportedException("Direct mod sync reservations require protocol v2")
+    private fun requireRecognizedProtocol() {
+        if (!recognizedProtocol) {
+            throw DirectModSyncUnsupportedException("Direct v4 manifest has not been requested")
         }
     }
 
     override suspend fun issueResume(scope: String, token: ByteArray): DirectResumeGrant = withContext(Dispatchers.IO) {
-        requireReservations()
-        if ((negotiatedProtocolVersion ?: 0) < 3) throw DirectModSyncUnsupportedException("Direct recovery requires protocol v3")
+        requireRecognizedProtocol()
         withSocket(probeReadTimeoutMillis) { _, input, output ->
-            DirectModSyncProtocol.writeLeaseRequest(output, DirectModSyncProtocol.ISSUE_RESUME, scope, token, negotiatedProtocolVersion!!)
+            DirectModSyncProtocol.writeLeaseRequest(output, DirectModSyncProtocol.ISSUE_RESUME, scope, token)
             DirectModSyncProtocol.readResumeGrant(input).also {
                 if (input.read() != -1) throw IOException("Trailing Direct resume grant")
             }
@@ -216,7 +192,7 @@ class DirectModSyncClient @JvmOverloads constructor(
     }
 
     override suspend fun checkResume(scope: String, secret: ByteArray, attemptNonce: ByteArray): DirectModLease = withContext(Dispatchers.IO) {
-        if (negotiatedProtocolVersion != 4) throw DirectModSyncUnsupportedException("Direct recovery status requires v4")
+        requireRecognizedProtocol()
         withSocket(probeReadTimeoutMillis) { _, input, output ->
             DirectModSyncProtocol.writeResumeCheck(output, scope, secret, attemptNonce)
             DirectModSyncProtocol.readLease(input, scope).also {
@@ -229,7 +205,8 @@ class DirectModSyncClient @JvmOverloads constructor(
         onProgress: suspend (DirectModDownloadProgress) -> Unit): File {
         var pendingFile: File? = null
         try { return withContext(Dispatchers.IO) {
-        if (negotiatedProtocolVersion != 4 || artifact.size !in 1..io.github.rwpp.expansion.EXPANSION_MAX_ARCHIVE_BYTES) {
+        requireRecognizedProtocol()
+        if (artifact.size !in 1..io.github.rwpp.expansion.EXPANSION_MAX_ARCHIVE_BYTES) {
             throw IOException("Unsupported Direct content transfer")
         }
         stagingDirectory.mkdirs()
@@ -321,7 +298,7 @@ class DirectModSyncClient @JvmOverloads constructor(
         progress.report(DirectModDownloadPhase.DOWNLOADING, actualOffset, force = true)
         currentCoroutineContext().ensureActive()
         withSocket(downloadReadTimeoutMillis) { socket, input, output ->
-            DirectModSyncProtocol.writeGetFile(output, descriptor, actualOffset, negotiatedProtocolVersion ?: DIRECT_MOD_SYNC_PROTOCOL_VERSION)
+            DirectModSyncProtocol.writeGetFile(output, descriptor, actualOffset)
             val response = DirectModSyncProtocol.readFileResponse(input, expected = descriptor, requestedOffset = actualOffset)
             val digest = MessageDigest.getInstance("SHA-256")
             if (actualOffset > 0) {

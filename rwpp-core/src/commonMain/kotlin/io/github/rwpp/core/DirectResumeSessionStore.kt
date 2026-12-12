@@ -111,7 +111,7 @@ internal class DirectResumeSessionStore(private val vaultFactory: (() -> DirectR
         manifest: DirectModManifest,
         transport: DirectModSyncTransport,
     ): DirectResumeLookup {
-        if (manifest.protocolVersion != 4 || manifest.lobby || manifest.phase != "match" ||
+        if (manifest.lobby || manifest.phase != "match" ||
             manifest.capabilities and 3 != 3 || manifest.serverInstance.isBlank()) {
             return DirectResumeLookup.Unavailable(ConnectionFailureReason.RESUME_UNSUPPORTED)
         }
@@ -133,7 +133,7 @@ internal class DirectResumeSessionStore(private val vaultFactory: (() -> DirectR
     /** A return to a later lobby in the same room confirms that an observed match ended. */
     @Synchronized
     fun observeLobby(scope: DirectResumeScope, endpoint: DirectJoinEndpoint, manifest: DirectModManifest): Boolean {
-        if (manifest.protocolVersion != 4 || !manifest.lobby || manifest.phase != "lobby" || manifest.serverInstance.isBlank()) return false
+        if (!manifest.lobby || manifest.phase != "lobby" || manifest.serverInstance.isBlank()) return false
         val key = scope.key(endpoint)
         val session = find(scope, key) ?: return false
         val room = roomScope(manifest.scope)

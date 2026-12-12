@@ -44,7 +44,8 @@ class DirectModSyncControllerTest {
         val transport = FakeTransport().also { repeat(3) { _ -> it.manifestResults += { value } } }
         val environment = FakeEnvironment().also { it.loaded = true; it.checksum = 123 }
         val subject = controller(environment, transport)
-        assertIs<DirectJoinSyncResult.Applied>(subject.preJoinSync("localhost", LoadingContext {}))
+        val joined = assertIs<DirectJoinSyncResult.Applied>(subject.preJoinSync("localhost", LoadingContext {}))
+        checkNotNull(joined.reservation).close()
         assertTrue(environment.applied.isEmpty())
         assertTrue(environment.refreshed)
         assertEquals(3, transport.manifestCalls)
@@ -85,15 +86,16 @@ class DirectModSyncControllerTest {
             it.progress += progress.copy(phase = DirectModDownloadPhase.CACHING, downloadedBytes = 2)
         }
         val messages = mutableListOf<String>()
-        assertIs<DirectJoinSyncResult.Applied>(controller(FakeEnvironment(), transport)
+        val result = assertIs<DirectJoinSyncResult.Applied>(controller(FakeEnvironment(), transport)
             .preJoinSync("localhost", LoadingContext { messages += it }))
-        assertEquals(8, messages.size)
+        checkNotNull(result.reservation).close()
+        assertEquals(9, messages.size)
         transport.progress.forEach { assertTrue(directDownloadMessage(1, 1, descriptor.name, it) in messages) }
     }
 
     @Test
-    fun v2LoadedContentKeepsReservationWithoutRepeatingEngineParsing() = runBlocking<Unit> {
-        val value = manifest(emptyList()).copy(protocolVersion = 2, hostUnitsChecksum = 123)
+    fun loadedContentKeepsReservationWithoutRepeatingEngineParsing() = runBlocking<Unit> {
+        val value = manifest(emptyList()).copy(hostUnitsChecksum = 123)
         val transport = FakeTransport().also { repeat(3) { _ -> it.manifestResults += { value } } }
         val environment = FakeEnvironment().also { it.loaded = true; it.checksum = 123 }
         val subject = controller(environment, transport)
@@ -113,9 +115,9 @@ class DirectModSyncControllerTest {
     }
 
     @Test
-    fun cancellingV2ProgressReleasesReservationWithoutApplyingMods() = runBlocking<Unit> {
+    fun cancellingProgressReleasesReservationWithoutApplyingMods() = runBlocking<Unit> {
         val descriptor = NetworkModDescriptor.fromBytes("m", byteArrayOf(1, 2))
-        val value = manifest(listOf(descriptor)).copy(protocolVersion = 2)
+        val value = manifest(listOf(descriptor))
         val progress = DirectModDownloadProgress(DirectModDownloadPhase.VERIFYING, 2, 2)
         val transport = FakeTransport().also {
             it.manifestResults += { value }
@@ -188,8 +190,10 @@ class DirectModSyncControllerTest {
         val manifest = manifest(emptyList())
         val transport = FakeTransport().also { repeat(3) { _ -> it.manifestResults += { manifest } } }
         val environment = FakeEnvironment()
-        val result = controller(environment, transport).preJoinSync("localhost", LoadingContext {})
-        assertIs<DirectJoinSyncResult.Applied>(result)
+        val result = assertIs<DirectJoinSyncResult.Applied>(
+            controller(environment, transport).preJoinSync("localhost", LoadingContext {}),
+        )
+        checkNotNull(result.reservation).close()
         assertEquals(listOf(emptyList()), environment.applied)
         assertTrue(environment.refreshed)
         assertEquals(3, transport.manifestCalls)
@@ -385,7 +389,7 @@ class DirectModSyncControllerTest {
     @Test
     fun recognizedManifestReadinessFailuresAreExplicit() = runBlocking<Unit> {
         listOf(
-            manifest(emptyList()).copy(lobby = false) to ConnectionFailureReason.NOT_LOBBY,
+            manifest(emptyList()).copy(lobby = false, phase = "unavailable") to ConnectionFailureReason.RESUME_UNSUPPORTED,
             manifest(emptyList()).copy(status = "preparing") to ConnectionFailureReason.PREPARING,
         ).forEach { (value, reason) ->
             val transport = FakeTransport().also { it.manifestResults += { value } }
@@ -409,8 +413,8 @@ class DirectModSyncControllerTest {
     }
 
     @Test
-    fun v2KeepsReservedSlotUntilCallerFinishesActualAdmission() = runBlocking<Unit> {
-        val value = manifest(emptyList()).copy(protocolVersion = 2)
+    fun keepsReservedSlotUntilCallerFinishesActualAdmission() = runBlocking<Unit> {
+        val value = manifest(emptyList())
         val transport = FakeTransport().also { repeat(3) { _ -> it.manifestResults += { value } } }
         val environment = FakeEnvironment()
         val result = assertIs<DirectJoinSyncResult.Applied>(
@@ -434,7 +438,7 @@ class DirectModSyncControllerTest {
     fun fullRoomIsRejectedBeforeAnyDownloadOrApply() = runBlocking<Unit> {
         val descriptor = NetworkModDescriptor.fromBytes("m", byteArrayOf(1))
         val transport = FakeTransport().also {
-            it.manifestResults += { manifest(listOf(descriptor)).copy(protocolVersion = 2) }
+            it.manifestResults += { manifest(listOf(descriptor)) }
             it.onReserve = { throw DirectModSyncServerException(DirectModSyncErrorCode.ROOM_FULL) }
         }
         val environment = FakeEnvironment()
@@ -448,8 +452,8 @@ class DirectModSyncControllerTest {
     }
 
     @Test
-    fun failedApplyReleasesV2Reservation() = runBlocking<Unit> {
-        val value = manifest(emptyList()).copy(protocolVersion = 2)
+    fun failedApplyReleasesReservation() = runBlocking<Unit> {
+        val value = manifest(emptyList())
         val transport = FakeTransport().also { repeat(2) { _ -> it.manifestResults += { value } } }
         val environment = FakeEnvironment().also { it.onApply = { error("reload failed") } }
         assertIs<DirectJoinSyncResult.Failed>(controller(environment, transport).preJoinSync("localhost", LoadingContext {}))
@@ -458,10 +462,10 @@ class DirectModSyncControllerTest {
     }
 
     @Test
-    fun cancelledDownloadReleasesV2Reservation() = runBlocking<Unit> {
+    fun cancelledDownloadReleasesReservation() = runBlocking<Unit> {
         val descriptor = NetworkModDescriptor.fromBytes("m", byteArrayOf(1))
         val transport = FakeTransport().also {
-            it.manifestResults += { manifest(listOf(descriptor)).copy(protocolVersion = 2) }
+            it.manifestResults += { manifest(listOf(descriptor)) }
             it.onDownload = { throw CancellationException("cancelled") }
         }
         assertFailsWith<CancellationException> {
@@ -607,7 +611,7 @@ class DirectModSyncControllerTest {
     private fun controller(environment: FakeEnvironment, transport: FakeTransport) =
         DirectModSyncController(environment, resumeSessions) { _, _ -> transport }
 
-    private fun manifest(mods: List<NetworkModDescriptor>) = DirectModManifest(1, "176", "scope", "ready", true, -1, mods)
+    private fun manifest(mods: List<NetworkModDescriptor>) = DirectModManifest(4, "176", "scope", "ready", true, -1, mods)
 
     private fun lease() = DirectModLease("scope", 90_000, 30_000, "reserved", 1, 10, 1)
 
@@ -640,8 +644,11 @@ class DirectModSyncControllerTest {
             download(descriptor, stagingDirectory)
             progress.forEach { onProgress(it) }
         }
-        override suspend fun reserve(scope: String, token: ByteArray): DirectModLease { reserveCalls++; return onReserve() }
-        override suspend fun reserveContent(scope: String, token: ByteArray, revision: String): DirectModLease { reservedRevision = revision; return reserve(scope, token) }
+        override suspend fun reserve(scope: String, token: ByteArray, contentRevision: String): DirectModLease {
+            reservedRevision = contentRevision
+            reserveCalls++
+            return onReserve()
+        }
         override suspend fun contentReady(scope: String, token: ByteArray, revision: String): DirectModLease { readyCalls++; onReady(); return onRenew() }
         override suspend fun renew(scope: String, token: ByteArray): DirectModLease { renewCalls++; return onRenew() }
         override suspend fun release(scope: String, token: ByteArray) { releaseCalls++ }

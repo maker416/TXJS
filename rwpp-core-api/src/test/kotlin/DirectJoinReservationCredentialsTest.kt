@@ -25,7 +25,7 @@ class DirectJoinReservationCredentialsTest {
                     val token = "a".repeat(64)
                     val holder = DirectJoinReservationCredentials.open(DirectJoinEndpoint("127.0.0.1", server.localPort), token)
                     try {
-                        assertEquals("txjsmd2_$token", DirectJoinReservationCredentials.queryFor(socket))
+                        assertEquals("txjsmd4_$token", DirectJoinReservationCredentials.queryFor(socket))
                         assertFalse(holder.toString().contains(token))
                     } finally { holder.close() }
                     assertNull(DirectJoinReservationCredentials.queryFor(socket))
@@ -49,7 +49,7 @@ class DirectJoinReservationCredentialsTest {
                     val newer = DirectJoinReservationCredentials.open(endpoint, ByteArray(32) { 2 })
                     try {
                         old.close()
-                        assertEquals("txjsmd2_" + "02".repeat(32), DirectJoinReservationCredentials.queryFor(socket))
+                        assertEquals("txjsmd4_" + "02".repeat(32), DirectJoinReservationCredentials.queryFor(socket))
                     } finally { old.close(); newer.close() }
                     assertNull(DirectJoinReservationCredentials.queryFor(socket))
                 }

@@ -21,9 +21,6 @@ import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 
-const val DIRECT_MOD_SYNC_PROTOCOL_VERSION = 1
-const val DIRECT_MOD_SYNC_RESERVATION_PROTOCOL_VERSION = 2
-const val DIRECT_MOD_SYNC_RESUME_PROTOCOL_VERSION = 3
 const val DIRECT_MOD_SYNC_CONTENT_PROTOCOL_VERSION = 4
 const val DIRECT_MOD_SYNC_MAX_MODS = 256
 const val DIRECT_MOD_SYNC_MAX_FILE_BYTES = 512L * 1024L * 1024L
@@ -35,10 +32,6 @@ private const val MAX_LEASE_PAYLOAD = MAX_STRING_BYTES + 64
 
 /** 独立 TCP 控制连接协议；与原版游戏 Socket 和 relaymod HTTP 完全隔离。 */
 object DirectModSyncProtocol {
-    val MAGIC = byteArrayOf('T'.code.toByte(), 'X'.code.toByte(), 'J'.code.toByte(), 'S'.code.toByte(),
-        'M'.code.toByte(), 'D'.code.toByte(), '1'.code.toByte(), '\n'.code.toByte())
-    val MAGIC_V2 = "TXJSMD2\n".toByteArray(StandardCharsets.US_ASCII)
-    val MAGIC_V3 = "TXJSMD3\n".toByteArray(StandardCharsets.US_ASCII)
     val MAGIC_V4 = "TXJSMD4\n".toByteArray(StandardCharsets.US_ASCII)
     const val GET_MANIFEST = 1
     const val MANIFEST = 2
@@ -64,14 +57,12 @@ object DirectModSyncProtocol {
         output.flush()
     }
 
-    @JvmOverloads
-    fun writeGetManifest(output: OutputStream, protocolVersion: Int = DIRECT_MOD_SYNC_PROTOCOL_VERSION) {
-        output.write(magic(protocolVersion))
+    fun writeGetManifest(output: OutputStream) {
+        output.write(MAGIC_V4)
         DataOutputStream(output).apply { writeInt(0); writeInt(GET_MANIFEST); flush() }
     }
 
-    @JvmOverloads
-    fun writeGetFile(output: OutputStream, descriptor: NetworkModDescriptor, offset: Long, protocolVersion: Int = DIRECT_MOD_SYNC_PROTOCOL_VERSION) {
+    fun writeGetFile(output: OutputStream, descriptor: NetworkModDescriptor, offset: Long) {
         require(offset in 0..descriptor.payloadSize)
         val bytes = ByteArrayOutputStream(48)
         DataOutputStream(bytes).use { data ->
@@ -80,22 +71,22 @@ object DirectModSyncProtocol {
             data.write(decodeSha256(descriptor.normalizedSha256))
             data.writeLong(offset)
         }
-        output.write(magic(protocolVersion))
+        output.write(MAGIC_V4)
         output.write(bytes.toByteArray())
         output.flush()
     }
 
-    fun writeLeaseRequest(output: OutputStream, kind: Int, scope: String, token: ByteArray,
-        protocolVersion: Int = 2, contentRevision: String = "") {
+    fun writeLeaseRequest(output: OutputStream, kind: Int, scope: String, token: ByteArray, contentRevision: String = "") {
         require(kind in setOf(RESERVE, RENEW, RELEASE, ISSUE_RESUME, CONTENT_READY)) { "Invalid direct lease request kind" }
         require(scope.isNotBlank()) { "Missing direct room scope" }
         require(token.size == 32) { "Direct lease token must contain 32 bytes" }
         val payload = ByteArrayOutputStream()
         DataOutputStream(payload).use { out ->
-            out.writeProtocolString(scope); out.write(token)
-            if (protocolVersion == 4 && kind in setOf(RESERVE, CONTENT_READY)) out.writeProtocolString(contentRevision)
+            out.writeProtocolString(scope)
+            out.write(token)
+            if (kind == RESERVE || kind == CONTENT_READY) out.writeProtocolString(contentRevision)
         }
-        output.write(magic(protocolVersion))
+        output.write(MAGIC_V4)
         output.write(frame(kind, payload.toByteArray()))
         output.flush()
     }
@@ -132,15 +123,8 @@ object DirectModSyncProtocol {
         if (response.kind != RELEASED || response.payload.isNotEmpty()) throw IOException("Invalid direct release response")
     }
 
-    private fun magic(protocolVersion: Int): ByteArray = when (protocolVersion) {
-        DIRECT_MOD_SYNC_PROTOCOL_VERSION -> MAGIC
-        DIRECT_MOD_SYNC_RESERVATION_PROTOCOL_VERSION -> MAGIC_V2
-        DIRECT_MOD_SYNC_RESUME_PROTOCOL_VERSION -> MAGIC_V3
-        DIRECT_MOD_SYNC_CONTENT_PROTOCOL_VERSION -> MAGIC_V4
-        else -> throw IllegalArgumentException("Unsupported direct protocol version")
-    }
-
     fun encodeManifest(manifest: DirectModManifest): ByteArray {
+        require(manifest.protocolVersion == DIRECT_MOD_SYNC_CONTENT_PROTOCOL_VERSION) { "Unsupported Direct protocol version" }
         val payload = ByteArrayOutputStream()
         DataOutputStream(payload).use { out ->
             out.writeInt(manifest.protocolVersion)
@@ -155,20 +139,16 @@ object DirectModSyncProtocol {
                 out.writeLong(mod.payloadSize)
                 out.write(decodeSha256(mod.normalizedSha256))
             }
-            if (manifest.protocolVersion >= 3) {
-                out.writeProtocolString(manifest.serverInstance)
-                out.writeProtocolString(manifest.phase)
-                out.writeInt(manifest.capabilities)
-            }
-            if (manifest.protocolVersion >= 4) {
-                out.writeProtocolString(manifest.contentRevision)
-                manifest.artifact?.let { artifact ->
-                    out.writeProtocolString(artifact.name)
-                    out.writeProtocolString(artifact.mediaType)
-                    out.writeProtocolString(artifact.version)
-                    out.writeLong(artifact.size)
-                    out.write(decodeSha256(artifact.sha256))
-                }
+            out.writeProtocolString(manifest.serverInstance)
+            out.writeProtocolString(manifest.phase)
+            out.writeInt(manifest.capabilities)
+            out.writeProtocolString(manifest.contentRevision)
+            manifest.artifact?.let { artifact ->
+                out.writeProtocolString(artifact.name)
+                out.writeProtocolString(artifact.mediaType)
+                out.writeProtocolString(artifact.version)
+                out.writeLong(artifact.size)
+                out.write(decodeSha256(artifact.sha256))
             }
         }
         return frame(MANIFEST, payload.toByteArray())
@@ -196,7 +176,8 @@ object DirectModSyncProtocol {
         if (frame.kind != MANIFEST) throw IOException("Unexpected direct manifest response kind: ${frame.kind}")
         val data = DataInputStream(frame.payload.inputStream())
         val protocolVersion = data.readInt()
-        var manifest = DirectModManifest(
+        if (protocolVersion != DIRECT_MOD_SYNC_CONTENT_PROTOCOL_VERSION) throw IOException("Unsupported Direct protocol version: $protocolVersion")
+        val manifest = DirectModManifest(
             protocolVersion = protocolVersion,
             gameVersion = data.readProtocolString(),
             scope = data.readProtocolString(),
@@ -221,16 +202,24 @@ object DirectModSyncProtocol {
                     }
                 }
             },
+            serverInstance = data.readProtocolString(),
+            phase = data.readProtocolString(),
+            capabilities = data.readInt(),
         )
-        if (protocolVersion >= 3) manifest = manifest.copy(serverInstance = data.readProtocolString(), phase = data.readProtocolString(), capabilities = data.readInt())
-        if (protocolVersion >= 4) {
-            val revision = data.readProtocolString()
-            manifest = manifest.copy(contentRevision = revision, artifact = if (revision.isEmpty()) null else
-                DirectContentArtifact(data.readProtocolString(), data.readProtocolString(), data.readProtocolString(), data.readLong(), encodeSha256(data.readNBytesStrict(32))))
+        val revision = data.readProtocolString()
+        val contentManifest = if (revision.isEmpty()) manifest else {
+            val artifact = DirectContentArtifact(
+                data.readProtocolString(),
+                data.readProtocolString(),
+                data.readProtocolString(),
+                data.readLong(),
+                encodeSha256(data.readNBytesStrict(32)),
+            )
+            manifest.copy(contentRevision = revision, artifact = artifact)
         }
         if (data.available() != 0) throw IOException("Trailing direct manifest bytes")
-        validateManifest(manifest)
-        return manifest
+        validateManifest(contentManifest)
+        return contentManifest
     }
 
     fun readResumeGrant(input: InputStream): DirectResumeGrant {
@@ -303,7 +292,7 @@ object DirectModSyncProtocol {
 }
 
 data class DirectModManifest(
-    val protocolVersion: Int,
+    val protocolVersion: Int = DIRECT_MOD_SYNC_CONTENT_PROTOCOL_VERSION,
     val gameVersion: String,
     val scope: String,
     val status: String,
@@ -357,16 +346,16 @@ class DirectModSyncUnsupportedException(message: String, cause: Throwable? = nul
 class DirectModSyncServerException(val code: DirectModSyncErrorCode) : DirectModSyncException("Direct server error: $code")
 
 fun validateManifest(manifest: DirectModManifest) {
-    if (manifest.protocolVersion !in 1..4) throw IOException("Unsupported direct protocol version")
+    if (manifest.protocolVersion != DIRECT_MOD_SYNC_CONTENT_PROTOCOL_VERSION) throw IOException("Unsupported Direct protocol version")
     if (manifest.gameVersion.isBlank()) throw IOException("Missing direct game version")
     if (manifest.scope.isBlank()) throw IOException("Missing direct room scope")
     if (manifest.status.isBlank()) throw IOException("Missing direct manifest status")
     if (manifest.mods.size > DIRECT_MOD_SYNC_MAX_MODS) throw IOException("Too many direct mods")
-    if (manifest.protocolVersion >= 3 && (manifest.phase !in setOf("lobby", "match", "unavailable") ||
-        manifest.serverInstance.toByteArray(Charsets.UTF_8).size > 512 || manifest.capabilities < 0)) throw IOException("Invalid Direct recovery metadata")
+    if (manifest.phase !in setOf("lobby", "match", "unavailable") ||
+        manifest.serverInstance.toByteArray(Charsets.UTF_8).size > 512 || manifest.capabilities < 0) throw IOException("Invalid Direct recovery metadata")
     val artifact = manifest.artifact
     if (manifest.contentRevision.isNotEmpty()) {
-        if (manifest.protocolVersion != 4 || !manifest.contentRevision.matches(Regex("[0-9a-f]{64}")) || artifact == null ||
+        if (!manifest.contentRevision.matches(Regex("[0-9a-f]{64}")) || artifact == null ||
             artifact.sha256 != manifest.contentRevision || artifact.size !in 1..io.github.rwpp.expansion.EXPANSION_MAX_ARCHIVE_BYTES ||
             artifact.name.isBlank() || artifact.name.length > 512 || artifact.mediaType != io.github.rwpp.expansion.EXPANSION_MEDIA_TYPE ||
             !artifact.version.matches(Regex("[A-Za-z0-9][A-Za-z0-9._+\\-]{0,63}")) || manifest.mods.isNotEmpty()) throw IOException("Invalid required content artifact")

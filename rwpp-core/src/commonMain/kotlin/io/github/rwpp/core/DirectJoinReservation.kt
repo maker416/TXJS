@@ -131,7 +131,7 @@ class DirectJoinReservation private constructor(
     /** 凭证只供原版 preregistration 使用；调用方关闭句柄后不会残留到下一次加入。 */
     suspend fun openCredentials(): AutoCloseable {
         renewNow()
-        return io.github.rwpp.net.sync.direct.DirectJoinReservationCredentials.open(endpoint, token, manifest?.protocolVersion ?: transport.protocolVersion ?: 2)
+        return io.github.rwpp.net.sync.direct.DirectJoinReservationCredentials.open(endpoint, token)
     }
 
     suspend fun markContentReady() {
@@ -147,7 +147,7 @@ class DirectJoinReservation private constructor(
     suspend fun captureResume() {
         val value = manifest ?: return
         val save = saveResume ?: return
-        if (value.protocolVersion != 4 || value.capabilities and 3 != 3 || value.serverInstance.isBlank()) return
+        if (value.capabilities and 3 != 3 || value.serverInstance.isBlank()) return
         try {
             withTimeout(5_000) {
                 while (true) {
@@ -226,7 +226,7 @@ class DirectJoinReservation private constructor(
                     if (grant == null) {
                         try {
                             requestedAt = nowNanos()
-                            grant = if (manifest?.protocolVersion == 4) transport.reserveContent(scope, token, manifest.contentRevision) else transport.reserve(scope, token)
+                            grant = transport.reserve(scope, token, manifest?.contentRevision.orEmpty())
                         } catch (error: CancellationException) {
                             throw error
                         } catch (error: Exception) {

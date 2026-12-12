@@ -10,7 +10,6 @@ package io.github.rwpp.net.sync.direct
 import io.github.rwpp.expansion.EXPANSION_MEDIA_TYPE
 import io.github.rwpp.game.mod.*
 import kotlinx.coroutines.runBlocking
-import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
@@ -33,10 +32,13 @@ class DirectV4ContentTest {
         "server-instance", "lobby", 3, hash, artifact)
     @AfterTest fun cleanup() { work.deleteRecursively() }
 
-    @Test fun v3AndV4HaveStrictDistinctManifestLayoutsAndContentIdentity() {
+    @Test fun v4ManifestRequiresCurrentVersionAndMatchingContentIdentity() {
         assertEquals(manifest, DirectModSyncProtocol.readManifest(DirectModSyncProtocol.encodeManifest(manifest).inputStream()))
-        val old = manifest.copy(protocolVersion = 3, contentRevision = "", artifact = null)
-        assertEquals(old, DirectModSyncProtocol.readManifest(DirectModSyncProtocol.encodeManifest(old).inputStream()))
+        for (version in 1..3) {
+            val encoded = DirectModSyncProtocol.encodeManifest(manifest)
+            java.nio.ByteBuffer.wrap(encoded).putInt(8, version)
+            assertFailsWith<java.io.IOException> { DirectModSyncProtocol.readManifest(encoded.inputStream()) }
+        }
         assertFalse(manifest.sameRoomContent(manifest.copy(serverInstance = "another")))
         assertFalse(manifest.sameRoomContent(manifest.copy(artifact = artifact.copy(version = "2.0"))))
         assertFailsWith<java.io.IOException> {
@@ -51,7 +53,7 @@ class DirectV4ContentTest {
         val token = ByteArray(32) { it.toByte() }
         val nonce = ByteArray(16) { (it + 3).toByte() }
         val out = ByteArrayOutputStream()
-        DirectModSyncProtocol.writeLeaseRequest(out, DirectModSyncProtocol.CONTENT_READY, "scope", token, 4, hash)
+        DirectModSyncProtocol.writeLeaseRequest(out, DirectModSyncProtocol.CONTENT_READY, "scope", token, hash)
         DataInputStream(out.toByteArray().inputStream()).use { input ->
             assertContentEquals(DirectModSyncProtocol.MAGIC_V4, input.readNBytes(8))
             val length = input.readInt()
@@ -109,7 +111,7 @@ class DirectV4ContentTest {
             val client = DirectModSyncClient(DirectJoinEndpoint("127.0.0.1", port), cache, maxAttempts = 2)
             assertEquals(manifest, client.getManifest())
             assertEquals("127.0.0.1:$port", client.peerEndpoint)
-            client.reserveContent("scope", token, hash)
+            client.reserve("scope", token, hash)
             val file = client.downloadArtifact(artifact, work) { }
             assertContentEquals(bytes, file.readBytes())
             assertFalse(ready)
@@ -120,29 +122,46 @@ class DirectV4ContentTest {
         assertTrue(ready)
     }
 
-    @Test fun recognizedV4ErrorsAndInvalidManifestsNeverProbeAnOlderProtocol() = runBlocking<Unit> {
-        for (response in listOf(DirectModSyncProtocol.encodeError(DirectModSyncErrorCode.UPGRADE_REQUIRED),
-            DirectModSyncProtocol.encodeManifest(manifest.copy(contentRevision = "0".repeat(64))))) {
-            server(1, { _, connection ->
-                DataInputStream(connection.getInputStream()).readNBytes(16)
-                connection.getOutputStream().apply { write(response); flush() }
-            }) { port ->
-                val error = assertFailsWith<DirectModSyncException> {
-                    DirectModSyncClient(DirectJoinEndpoint("127.0.0.1", port), ForbiddenCache()).getManifest()
-                }
-                assertFalse(error is DirectModSyncUnsupportedException)
+    @Test fun recognizedV4ErrorPreservesServerCode() = runBlocking<Unit> {
+        server(1, { _, connection ->
+            DataInputStream(connection.getInputStream()).readNBytes(16)
+            connection.getOutputStream().apply {
+                write(DirectModSyncProtocol.encodeError(DirectModSyncErrorCode.UPGRADE_REQUIRED))
+                flush()
             }
+        }) { port ->
+            val error = assertFailsWith<DirectModSyncServerException> {
+                DirectModSyncClient(DirectJoinEndpoint("127.0.0.1", port), ForbiddenCache()).getManifest()
+            }
+            assertEquals(DirectModSyncErrorCode.UPGRADE_REQUIRED, error.code)
+        }
+    }
+
+    @Test fun recognizedManifestWithInvalidContentFailsClosed() = runBlocking<Unit> {
+        val response = DirectModSyncProtocol.encodeManifest(manifest.copy(contentRevision = "0".repeat(64)))
+        server(1, { _, connection ->
+            DataInputStream(connection.getInputStream()).readNBytes(16)
+            connection.getOutputStream().apply { write(response); flush() }
+        }) { port ->
+            val error = assertFailsWith<DirectModSyncException> {
+                DirectModSyncClient(DirectJoinEndpoint("127.0.0.1", port), ForbiddenCache()).getManifest()
+            }
+            assertFalse(error is DirectModSyncUnsupportedException)
         }
     }
 
     @Test fun nativeQueryOnlyExposesTheCurrentScopedRecoveryAttempt() = runBlocking<Unit> {
         ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { listener ->
             Socket("127.0.0.1", listener.localPort).use { connection -> listener.accept().use {
-                val secret = "a".repeat(64); val nonce = "b".repeat(32)
-                val handle = DirectJoinReservationCredentials.open(DirectJoinEndpoint("127.0.0.1", listener.localPort), secret, 4, true, nonce)
-                assertEquals("txjsmd4r_${secret}_$nonce", DirectJoinReservationCredentials.queryFor(connection))
-                assertFalse(handle.toString().contains(secret))
-                handle.close()
+                val secret = ByteArray(32) { 0xaa.toByte() }
+                val nonce = ByteArray(16) { 0xbb.toByte() }
+                val secretHex = "aa".repeat(32)
+                val nonceHex = "bb".repeat(16)
+                val endpoint = DirectJoinEndpoint("127.0.0.1", listener.localPort)
+                DirectJoinReservationCredentials.openResume(endpoint, secret, nonce).use { handle ->
+                    assertEquals("txjsmd4r_${secretHex}_$nonceHex", DirectJoinReservationCredentials.queryFor(connection))
+                    assertFalse(handle.toString().contains(secretHex))
+                }
                 assertNull(DirectJoinReservationCredentials.queryFor(connection))
             } }
         }

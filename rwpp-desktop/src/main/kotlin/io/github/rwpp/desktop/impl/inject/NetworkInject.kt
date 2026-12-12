@@ -28,7 +28,6 @@ import io.github.rwpp.net.Client
 import io.github.rwpp.net.InternalPacketType
 import io.github.rwpp.net.Net
 import io.github.rwpp.net.sync.direct.DirectJoinReservationCredentials
-import io.github.rwpp.net.sync.direct.DIRECT_JOIN_RESERVATION_QUERY_PREFIX
 import io.github.rwpp.ui.UI
 import java.io.ByteArrayInputStream
 import java.io.DataInputStream
@@ -43,7 +42,7 @@ object NetworkInject {
         io.github.rwpp.theme.PersonalizedAppearanceController.onGameSocketConnected(socket)
         ServerMapCommands.onSocketConnected(socket)
         val query = DirectJoinReservationCredentials.queryFor(socket)
-        if (query != null || L?.startsWith(DIRECT_JOIN_RESERVATION_QUERY_PREFIX) == true) L = query
+        if (query != null || DirectJoinReservationCredentials.isDirectQuery(L)) L = query
         return Unit
     }
 

@@ -27,8 +27,7 @@ class DirectResumeConnection internal constructor(
     suspend fun openCredentials(): AutoCloseable {
         check(!closed)
         account.ensureCurrent()
-        return DirectJoinReservationCredentials.open(endpoint, secret, 4, resume = true,
-            attemptNonceHex = nonce.joinToString("") { "%02x".format(it.toInt() and 255) })
+        return DirectJoinReservationCredentials.openResume(endpoint, secret, nonce)
     }
 
     suspend fun awaitAdmission() {

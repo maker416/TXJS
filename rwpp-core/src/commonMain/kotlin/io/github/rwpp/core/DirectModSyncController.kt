@@ -164,11 +164,10 @@ class DirectModSyncController internal constructor(
             if (expectedOnlineGameId != null && expectedExpansion == null && first.artifact != null) throw DirectSyncFailure(
                 ConnectionFailure(ConnectionFailureReason.MANIFEST_CHANGED, details = "The game now requires a new expansion; confirm its updated details before joining"))
             val peer = transport.peerEndpoint?.let(DirectJoinEndpoint::parseOrNull) ?: endpoint
-            if (!first.lobby && first.protocolVersion >= 3 &&
-                (first.protocolVersion < 4 || first.phase != "match" || first.capabilities and 3 != 3)) {
-                throw DirectModSyncServerException(DirectModSyncErrorCode.RESUME_UNSUPPORTED)
-            }
-            if (!first.lobby && first.phase == "match") {
+            if (!first.lobby) {
+                if (first.phase != "match" || first.capabilities and 3 != 3) {
+                    throw DirectModSyncServerException(DirectModSyncErrorCode.RESUME_UNSUPPORTED)
+                }
                 val scope = resumeScope ?: throw DirectSyncFailure(
                     ConnectionFailure(ConnectionFailureReason.RESUME_MISSING, ConnectionFailureStage.SYNC_MANIFEST),
                 )
@@ -210,15 +209,14 @@ class DirectModSyncController internal constructor(
                 return DirectJoinSyncResult.Applied(expansionToken = expansionToken, pinnedAddress = transport.peerEndpoint, resume = resumed)
             }
             prepare(first)
-            if (resumeScope != null && first.protocolVersion == 4 && first.serverInstance.isNotBlank() &&
+            if (resumeScope != null && first.serverInstance.isNotBlank() &&
                 withContext(Dispatchers.IO) { resumeSessions.observeLobby(resumeScope, peer, first) }) {
                 throw DirectSyncFailure(ConnectionFailure(ConnectionFailureReason.RESUME_ENDED, ConnectionFailureStage.SYNC_MANIFEST))
             }
-            if (first.protocolVersion >= 2) {
-                loadingContext.message(readI18n("modSync.directReserving", I18nType.RWPP))
-                reservation = DirectJoinReservation.acquire(peer, transport, first.scope, manifest = first,
-                    saveResume = resumeScope?.let { scope -> { grant -> resumeSessions.store(scope, peer, first, grant) } })
-            }
+            loadingContext.message(readI18n("modSync.directReserving", I18nType.RWPP))
+            val lease = DirectJoinReservation.acquire(peer, transport, first.scope, manifest = first,
+                saveResume = resumeScope?.let { scope -> { grant -> resumeSessions.store(scope, peer, first, grant) } })
+            reservation = lease
             suspend fun synchronize(): DirectJoinSyncResult {
                 currentCoroutineContext().ensureActive()
                 loadingContext.message(readI18n("modSync.directChecking", I18nType.RWPP))
@@ -242,11 +240,11 @@ class DirectModSyncController internal constructor(
                         throw DirectSyncFailure(ConnectionFailure(ConnectionFailureReason.CHECKSUM_MISMATCH, stage, details = "Expansion unit checksum mismatch"))
                     }
                     environment.refreshHandshakeChecksumCache()
-                    reservation?.markContentReady()
+                    lease.markContentReady()
                     val last = transport.getManifest()
                     prepare(last); requireSameContent(after, last)
-                    reservation?.renewNow()
-                    return DirectJoinSyncResult.Applied(reservation, expansionToken, transport.peerEndpoint)
+                    lease.renewNow()
+                    return DirectJoinSyncResult.Applied(lease, expansionToken, transport.peerEndpoint)
                 }
                 val missing = first.mods.map { it.cacheKey() }.toSet() - findMatchingModSyncKeys(
                     environment.getAllMods(), first.mods, environment.cache,
@@ -292,17 +290,17 @@ class DirectModSyncController internal constructor(
                 environment.refreshHandshakeChecksumCache()
                 currentCoroutineContext().ensureActive()
                 // 重载可能耗时数十秒；下载后检查不能代表此时仍是同一大厅。
-                // v2 保留预约直到原版握手真正注册；密码、版本等仍由原版验证。
+                // 保留预约直到原版握手真正注册；密码、版本等仍由原版验证。
                 stage = ConnectionFailureStage.SYNC_MANIFEST
                 loadingContext.message(readI18n("modSync.directRechecking", I18nType.RWPP))
                 val finalManifest = transport.getManifest()
                 prepare(finalManifest)
                 requireSameContent(second, finalManifest)
                 currentCoroutineContext().ensureActive()
-                reservation?.renewNow()
-                return DirectJoinSyncResult.Applied(reservation, pinnedAddress = transport.peerEndpoint)
+                lease.renewNow()
+                return DirectJoinSyncResult.Applied(lease, pinnedAddress = transport.peerEndpoint)
             }
-            val result = reservation?.protect { synchronize() } ?: synchronize()
+            val result = lease.protect { synchronize() }
             handedOff = result is DirectJoinSyncResult.Applied
             result
         } catch (error: CancellationException) {

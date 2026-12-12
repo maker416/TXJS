@@ -19,11 +19,11 @@ import kotlin.test.assertFalse
 
 class DirectModSyncProtocolTest {
     private val descriptor = NetworkModDescriptor("m", 3, "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
-    private val manifest = DirectModManifest(1, "1.15", "abc", "ready", true, 0x0102030405060708, listOf(descriptor))
+    private val manifest = DirectModManifest(4, "1.15", "abc", "ready", true, 0x0102030405060708, listOf(descriptor))
 
     @Test
     fun manifestMatchesGoldenBytes() {
-        val expected = "00000056000000020000000100000004312e31350000000361626300000005726561647901010203040506070800000001000000016d0000000000000003000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+        val expected = "0000006b000000020000000400000004312e31350000000361626300000005726561647901010203040506070800000001000000016d0000000000000003000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f00000000000000056c6f6262790000000000000000"
         val encoded = DirectModSyncProtocol.encodeManifest(manifest)
         assertEquals(expected, encoded.toHex())
         assertEquals(manifest, DirectModSyncProtocol.readManifest(encoded.inputStream()))
@@ -33,10 +33,10 @@ class DirectModSyncProtocolTest {
     fun requestAndErrorMatchGoldenBytes() {
         val getManifest = ByteArrayOutputStream()
         DirectModSyncProtocol.writeGetManifest(getManifest)
-        assertEquals("54584a534d44310a0000000000000001", getManifest.toByteArray().toHex())
+        assertEquals("54584a534d44340a0000000000000001", getManifest.toByteArray().toHex())
         val getFile = ByteArrayOutputStream()
         DirectModSyncProtocol.writeGetFile(getFile, descriptor.copy(payloadSize = 8), 7)
-        assertEquals("54584a534d44310a0000002800000003000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f0000000000000007", getFile.toByteArray().toHex())
+        assertEquals("54584a534d44340a0000002800000003000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f0000000000000007", getFile.toByteArray().toHex())
         assertEquals("0000000b00000004000000074e4f5f524f4f4d", DirectModSyncProtocol.encodeError(DirectModSyncErrorCode.NO_ROOM).toHex())
         val error = assertFailsWith<DirectModSyncServerException> {
             DirectModSyncProtocol.readManifest(DirectModSyncProtocol.encodeError(DirectModSyncErrorCode.NO_ROOM).inputStream())
@@ -90,11 +90,11 @@ class DirectModSyncProtocolTest {
     }
 
     @Test
-    fun leaseRequestsAndResponsesMatchV2GoldenBytes() {
+    fun leaseRequestsAndResponsesMatchGoldenBytes() {
         val token = ByteArray(32) { it.toByte() }
         val request = ByteArrayOutputStream()
         DirectModSyncProtocol.writeLeaseRequest(request, DirectModSyncProtocol.RESERVE, "scope", token)
-        assertEquals("54584a534d44320a00000029000000060000000573636f7065" + token.toHex(), request.toByteArray().toHex())
+        assertEquals("54584a534d44340a0000002d000000060000000573636f7065" + token.toHex() + "00000000", request.toByteArray().toHex())
         val lease = DirectModLease("scope", 45_000, 15_000, "reserved", 2, 10, 1)
         val response = DirectModSyncProtocol.encodeLease(lease)
         assertEquals("00000031000000070000000573636f7065000000000000afc80000000000003a98000000087265736572766564000000020000000a00000001", response.toHex())
