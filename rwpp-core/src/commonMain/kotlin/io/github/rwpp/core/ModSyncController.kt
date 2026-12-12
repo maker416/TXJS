@@ -601,7 +601,7 @@ object ModSyncController {
     // ---------------- 加入者侧 ----------------
 
     /**
-     * 加入者进房前的轻量段：查同步清单；本地模组已与清单完全一致则按原版加入；
+     * 加入者进房前的轻量段：限时查同步清单；清单不可用或本地已完全一致时尝试原版加入。
      * 否则上报 joining Presence（供房主握手放行识别），等待房主轮询窗口后放行连接。
      * 真正的等待/下载/重载在进房后由 [runPostJoinSync] 完成，期间房间内可正常聊天。
      *
@@ -614,7 +614,9 @@ object ModSyncController {
         if (keys.isEmpty()) return true
         preJoinJob = currentCoroutineContext().job
         try {
-            val (found, usedKey) = fetchFirstAvailable(newClient(), keys) ?: return true
+            val located = newClient().locateManifestForJoin(keys)
+            currentCoroutineContext().ensureActive()
+            val (found, usedKey) = located ?: return true
             val response = found.manifest
             val client = found.client
             if (!response.isReady && !response.isPreparing) return true
@@ -1274,26 +1276,6 @@ object ModSyncController {
         syncEntryRetriesLeft--
         logger.warn("[MODSYNC] kicked during sync entry, retry in 1s ($syncEntryRetriesLeft left)")
         return true
-    }
-
-    /** 依次尝试候选 key；全部 404 返回 null；服务器不可达抛异常。 */
-    private suspend fun fetchFirstAvailable(
-        client: ModSyncClient,
-        keys: List<String>,
-    ): Pair<ModSyncClient.LocatedManifest, String>? {
-        var lastError: Exception? = null
-        for (key in keys) {
-            try {
-                val manifest = client.locateManifest(key)
-                if (manifest != null) return manifest to key
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                lastError = e
-            }
-        }
-        lastError?.let { throw it }
-        return null
     }
 
     /** 取消正在进行的加入前同步轻量段（LoadingView 取消按钮调用）；进房后的取消走 [cancelInRoomSync]。 */

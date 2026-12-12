@@ -314,6 +314,10 @@ ModName1|/path/to/mod1.rwmod|enabled,ModName2|/path/to/mod2.rwmod|disabled
 
 ### 10.2 RWPP 握手放行（`shouldAllowMismatch`）
 
+普通加入在取得短码、列表等入口提供的 relaymod 房间 key 时，先限时查找清单。所有候选 key 和镜像共用 2 秒总预算。清单缺失、节点不可达、响应无效或预算用完时继续发起原版游戏连接。用户取消会中止查询并结束本次加入。
+
+找到可用清单且本地模组需要同步时，客户端先上报 `joining` Presence、启动心跳并等待约 1.5 秒，让房主的轮询有机会看到本次进房。缺失模组在进房后通过 R2 下载，再走保连接重载。
+
 两段式注入，两端同构（混淆名：桌面 `ad.c(au)`/`l.z()`，Android `ae.a(bi)`/`k.r()`）：
 
 1. **暂存**：包处理 InsertBefore 注入（`NetworkInject.onReceivePacket` / `NetInject.onProcessPacket`）的 110 分支按注册包二进制布局解析出玩家名、客户端校验和，连同连接 `c.f()`（IP）写入 `ModSyncController.pendingRegistration`；解析失败静默回落原版行为。桌面读取顺序：前缀 `l()` → 格式 `f()` → 协议 `f()` → 游戏版本 `f()` → 玩家名 `l()` → 密码 `j()` → [格式≥1] UUID → [格式≥2] token → [格式≥3] 校验和 `f()`；Android 读取器为 `j`（`b.readUTF/readInt` + `j.a()` 密码）。

@@ -12,12 +12,16 @@ import kotlinx.serialization.json.Json
 import java.security.MessageDigest
 import okio.Buffer
 import okhttp3.mockwebserver.SocketPolicy
+import okhttp3.Call
+import okhttp3.Dns
+import okhttp3.EventListener
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import java.io.File
 import java.net.InetAddress
 import java.net.Proxy
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.test.*
 
@@ -29,8 +33,11 @@ class ModSyncAuthenticationTest {
     private val caps = """{"protocol_version":2,"upload_auth_required":true,"upload_enabled":true,"r2_direct_upload":true}"""
     private val credentials = ModSyncCredentials("app-key", "login-token")
     private fun loopbackServer() = MockWebServer().apply { start(InetAddress.getByName("127.0.0.1"), 0) }
-    private fun client(vararg servers: MockWebServer, current: () -> Boolean = { true }) =
-        ModSyncClient(servers.map { "http://127.0.0.1:${it.port}" }, OkHttpClient(), credentials, current)
+    private fun client(
+        vararg servers: MockWebServer,
+        http: OkHttpClient = OkHttpClient(),
+        current: () -> Boolean = { true },
+    ) = ModSyncClient(servers.map { "http://127.0.0.1:${it.port}" }, http, credentials, current)
     private fun ok(body: String = "{}") = MockResponse().setBody(body)
 
     @Test fun preflightChecksCapabilitiesWithoutWritingAndUploadUsesTheSameNode() = runBlocking {
@@ -328,4 +335,131 @@ class ModSyncAuthenticationTest {
         }
     }
 
+    @Test fun optionalJoinDiscoveryFallsBackWhenNoKeyProducesAManifest() = runBlocking {
+        loopbackServer().use { server ->
+            val client = client(server)
+            assertNull(client.locateManifestForJoin(emptyList()))
+            assertEquals(0, server.requestCount)
+
+            server.enqueue(MockResponse().setResponseCode(404))
+            server.enqueue(MockResponse().setResponseCode(503))
+            server.enqueue(ok("{"))
+            server.enqueue(ok("""{"status":"ready","mods":[{"name":"mod","size":1,"sha256":"invalid"}]}"""))
+            server.enqueue(ok("""{"status":"ready","mods":[{"name":"mod","size":-1,"sha256":"${"a".repeat(64)}"}]}"""))
+            val keys = listOf("missing", "unavailable", "malformed", "invalid-hash", "invalid-size")
+
+            assertNull(client.locateManifestForJoin(keys))
+            assertEquals(keys.map { "/api/v1/rooms/$it" }, List(keys.size) {
+                assertNotNull(server.takeRequest(2, TimeUnit.SECONDS)).path
+            })
+        }
+    }
+
+    @Test fun optionalJoinDiscoveryFindsAHealthyMirrorAfterNetworkAndServerFailures() = runBlocking {
+        loopbackServer().use { disconnected ->
+            loopbackServer().use { unavailable ->
+                loopbackServer().use { healthy ->
+                    disconnected.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+                    unavailable.enqueue(MockResponse().setResponseCode(503))
+                    val manifest = """{"status":"ready","mods":[]}"""
+                    healthy.enqueue(ok(manifest))
+                    healthy.enqueue(ok(manifest))
+                    val http = OkHttpClient.Builder().retryOnConnectionFailure(false).build()
+                    val client = client(disconnected, unavailable, healthy, http = http)
+
+                    val (located, key) = assertNotNull(client.locateManifestForJoin(listOf("room")))
+
+                    assertEquals("room", key)
+                    assertTrue(located.manifest.isReady)
+                    assertEquals(located.manifest, located.client.fetchManifest(key))
+                    assertEquals(1, disconnected.requestCount)
+                    assertEquals(1, unavailable.requestCount)
+                    assertEquals(2, healthy.requestCount)
+                }
+            }
+        }
+    }
+
+    @Test fun optionalJoinDiscoveryTimeoutCancelsTheActiveCallAndStopsSearching() = runBlocking {
+        loopbackServer().use { stalled ->
+            loopbackServer().use { other ->
+                stalled.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+                val callCanceled = CompletableDeferred<Unit>()
+                val client = client(stalled, other, http = observeCancellation(callCanceled))
+
+                assertNull(withTimeout(5_000) { client.locateManifestForJoin(listOf("room", "alternate")) })
+
+                assertEquals("/api/v1/rooms/room", assertNotNull(stalled.takeRequest(2, TimeUnit.SECONDS)).path)
+                withTimeout(2_000) { callCanceled.await() }
+                assertEquals(1, stalled.requestCount)
+                assertEquals(0, other.requestCount)
+            }
+        }
+    }
+
+    @Test fun optionalJoinDiscoveryPropagatesUserCancellation() = runBlocking {
+        loopbackServer().use { stalled ->
+            loopbackServer().use { other ->
+                stalled.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+                val callCanceled = CompletableDeferred<Unit>()
+                val completedLookup = CompletableDeferred<Unit>()
+                val client = client(stalled, other, http = observeCancellation(callCanceled))
+                val lookup = async {
+                    client.locateManifestForJoin(listOf("room", "alternate"), timeoutMillis = 20_000)
+                    completedLookup.complete(Unit)
+                }
+                assertNotNull(withContext(Dispatchers.IO) { stalled.takeRequest(3, TimeUnit.SECONDS) })
+
+                lookup.cancel()
+
+                withTimeout(2_000) {
+                    assertFailsWith<CancellationException> { lookup.await() }
+                    callCanceled.await()
+                }
+                assertFalse(completedLookup.isCompleted)
+                assertEquals(1, stalled.requestCount)
+                assertEquals(0, other.requestCount)
+            }
+        }
+    }
+
+    @Test fun optionalJoinDiscoveryDeadlineReturnsWhileDnsIsBlocked() = runBlocking {
+        loopbackServer().use { server ->
+            val dnsEntered = CompletableDeferred<Unit>()
+            val releaseDns = CountDownLatch(1)
+            val callCanceled = CompletableDeferred<Unit>()
+            val http = observeCancellation(callCanceled).newBuilder()
+                .proxy(Proxy.NO_PROXY)
+                .dns(object : Dns {
+                    override fun lookup(hostname: String): List<InetAddress> {
+                        dnsEntered.complete(Unit)
+                        releaseDns.await()
+                        return listOf(InetAddress.getByName("127.0.0.1"))
+                    }
+                })
+                .build()
+            val client = ModSyncClient(listOf("http://relay.example.test:${server.port}"), http)
+            val lookup = async { client.locateManifestForJoin(listOf("room"), timeoutMillis = 1_000) }
+            try {
+                withTimeout(3_000) {
+                    dnsEntered.await()
+                    assertNull(lookup.await())
+                    callCanceled.await()
+                }
+                assertEquals(1L, releaseDns.count)
+                assertEquals(0, server.requestCount)
+            } finally {
+                releaseDns.countDown()
+            }
+        }
+    }
+
+    private fun observeCancellation(callCanceled: CompletableDeferred<Unit>) = OkHttpClient.Builder()
+        .readTimeout(20, TimeUnit.SECONDS)
+        .eventListener(object : EventListener() {
+            override fun canceled(call: Call) {
+                callCanceled.complete(Unit)
+            }
+        })
+        .build()
 }
