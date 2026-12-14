@@ -1,0 +1,221 @@
+/*
+ * Copyright 2023-2025 RWPP contributors
+ * 此源代码的使用受 GNU AFFERO GENERAL PUBLIC LICENSE version 3 许可证的约束, 可以在以下链接找到该许可证.
+ * Use of this source code is governed by the GNU AGPLv3 license that can be found through the following link.
+ * https://github.com/Minxyzgo/RWPP/blob/main/LICENSE
+ */
+
+package io.github.rwpp.ui
+
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toAwtImage
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.*
+import androidx.compose.ui.unit.Density
+import io.github.rwpp.appKoin
+import io.github.rwpp.config.Settings
+import io.github.rwpp.game.Game
+import io.github.rwpp.game.units.MovementType
+import io.github.rwpp.game.units.UnitType
+import io.github.rwpp.i18n.i18nTable
+import io.github.rwpp.i18n.reloadI18n
+import io.github.rwpp.i18n.setI18nOverride
+import io.github.rwpp.widget.RWPPTheme
+import net.peanuuutz.tomlkt.Toml
+import org.koin.compose.KoinContext
+import org.koin.core.context.startKoin
+import org.koin.core.context.stopKoin
+import org.koin.dsl.module
+import java.io.File
+import java.lang.reflect.Proxy
+import javax.imageio.ImageIO
+import kotlin.test.*
+
+@OptIn(ExperimentalTestApi::class)
+class BanUnitsUiTest {
+    private class Entry(
+        override val name: String,
+        override val displayName: String,
+        override val movementType: MovementType,
+    ) : UnitType {
+        override val description = ""
+        override val isBuilder = false
+        override val mod = null
+    }
+
+    private val units = listOf(
+        Entry("extractor", "资源抽取器", MovementType.NONE),
+        Entry("builder", "建造者", MovementType.LAND),
+        Entry("scout", "侦察者", MovementType.HOVER),
+        Entry("landFactory", "陆军工厂", MovementType.NONE),
+        Entry("interceptor", "拦截机", MovementType.AIR),
+        Entry("gunBoat", "炮艇", MovementType.WATER),
+        Entry("tank", "坦克", MovementType.LAND),
+        Entry("helicopter", "直升机", MovementType.AIR),
+        Entry("hoverTank", "悬浮坦克", MovementType.HOVER),
+        Entry("heavyTank", "重型坦克", MovementType.LAND),
+        Entry("submarine", "潜水艇", MovementType.WATER),
+        Entry("airFactory", "空军基地", MovementType.NONE),
+        Entry("fabricator", "资源制造仪", MovementType.NONE),
+        Entry("transport", "运输机", MovementType.AIR),
+        Entry("mechEngineer", "工程机甲", MovementType.OVER_CLIFF),
+        Entry("hovercraft", "气垫船", MovementType.HOVER),
+        Entry("amphibiousJet", "两栖战机", MovementType.OVER_CLIFF_WATER),
+        Entry("supplyDepot", "补给站", MovementType.BUILDING),
+        Entry("builderShip", "建造船", MovementType.WATER),
+        Entry("heavyHover", "重型悬浮坦克", MovementType.HOVER),
+        Entry("mod_transport_long_identifier_v2", "远程资源补给与工程运输平台", MovementType.LAND),
+    )
+    private var applied: List<UnitType>? = null
+    private var closed = false
+
+    @BeforeTest
+    fun setup() {
+        val game = Proxy.newProxyInstance(Game::class.java.classLoader, arrayOf(Game::class.java)) { instance, method, args ->
+            when (method.name) {
+                "hashCode" -> System.identityHashCode(instance)
+                "equals" -> instance === args!![0]
+                "getAllUnitTypes" -> units + Entry("builder", "重复", MovementType.LAND)
+                "toString" -> "BanUnitsTestGame"
+                else -> error("Unexpected call to ${method.name}")
+            }
+        } as Game
+        runCatching { stopKoin() }
+        appKoin = startKoin { modules(module {
+            single { Settings(enableAnimations = false) }
+            single<Game> { game }
+        }) }.koin
+        setI18nOverride(null)
+    }
+
+    @AfterTest
+    fun cleanup() {
+        stopKoin()
+        reloadI18n()
+    }
+
+    // 测试之间重新启动 Koin，避免 Compose 引用上一项已释放的 scope。
+    @Suppress("DEPRECATION")
+    private fun ComposeUiTest.open(language: String = "zh", fontScale: Float = 1f) {
+        reloadI18n()
+        i18nTable = Toml.parseToTomlTable(File("src/commonMain/composeResources/files/bundle_${language}.toml").readText())
+        val previous = listOf(Entry("builder", "旧名称", MovementType.LAND), units[4])
+        setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f, fontScale)) {
+                KoinContext(appKoin) {
+                    RWPPTheme(default = true) {
+                        BanUnitViewDialog(true, { closed = true }, previous) {
+                            assertNull(applied)
+                            applied = it
+                        }
+                    }
+                }
+            }
+        }
+        waitForIdle()
+    }
+
+    private fun ComposeUiTest.capture(fileName: String) {
+        val output = File("build/reports/ban-units/$fileName.png").apply { parentFile.mkdirs() }
+        ImageIO.write(onNodeWithTag("banUnitPanel").captureToImage().toAwtImage(), "png", output)
+    }
+
+    @Test
+    fun filteredBulkChangesPreserveOtherUnitsAndSubmitCurrentInstancesOnce() =
+        runDesktopComposeUiTest(width = 1280, height = 820) {
+            open()
+            onNodeWithTag("banUnit-builder").assertIsOn()
+            onNodeWithTag("banApply").assertIsNotEnabled()
+            onNodeWithTag("banUnit-hoverTank").performClick()
+            capture("desktop")
+            onNodeWithTag("banCategory-LAND").performClick()
+            onNodeWithTag("banUnitSearch").performTextInput(" 坦克 ")
+            onNodeWithTag("banSelectResults").performClick()
+            onNodeWithTag("banUnit-heavyTank").assertIsOn()
+            onNodeWithTag("banSelectResults").performClick()
+            onNodeWithTag("banUnit-tank").assertIsOff()
+            onNodeWithContentDescription("清空搜索").performClick()
+            onNodeWithTag("banSelectResults").performClick()
+            onNodeWithTag("banCategory-all").performClick()
+            onNodeWithText("只看已选").performClick()
+            onNodeWithTag("banUnit-scout").assertDoesNotExist()
+            onNodeWithTag("banUnit-interceptor").assertIsOn()
+            onNodeWithText("清空").performClick()
+            onNodeWithText("还没有选择单位", useUnmergedTree = true).assertIsDisplayed()
+            assertFalse(closed)
+            assertNull(applied)
+            onNodeWithText("撤销").performClick()
+            onNodeWithTag("banApply").performClick()
+            waitForIdle()
+            assertTrue(closed)
+            assertEquals(units.filter { it.movementType == MovementType.LAND || it.name in setOf("interceptor", "hoverTank") }, applied)
+        }
+
+    @Test
+    fun narrowLayoutCanBrowseByTypeAndCancelWithoutSubmitting() =
+        runDesktopComposeUiTest(width = 360, height = 740) {
+            open()
+            onNodeWithTag("banCategoryMenu").performClick()
+            onNodeWithTag("banCategory-AIR").performClick()
+            onNodeWithTag("banUnit-builder").assertDoesNotExist()
+            onNodeWithTag("banUnit-helicopter").performClick()
+            capture("portrait")
+            onNodeWithTag("banUnitSearch").performTextInput("no-such-unit")
+            onNodeWithText("重置筛选").performClick()
+            onNodeWithTag("banUnit-builder").assertIsOn()
+            capture("portrait-all")
+            onNodeWithContentDescription("关闭").performClick()
+            waitForIdle()
+            assertTrue(closed)
+            assertNull(applied)
+        }
+
+    @Test
+    fun clickingOutsideDiscardsPendingChanges() = runDesktopComposeUiTest(width = 1280, height = 820) {
+        open()
+        onNodeWithTag("banUnit-builder").performClick()
+        val roots = onAllNodes(isRoot())
+        roots[roots.fetchSemanticsNodes().lastIndex].performTouchInput { click(Offset(8f, 8f)) }
+        waitForIdle()
+        assertTrue(closed)
+        assertNull(applied)
+    }
+
+    @Test
+    fun compactWindowRetainsSearchGridAndConfirm() = runDesktopComposeUiTest(width = 540, height = 260) {
+        open()
+        onNodeWithTag("banUnitSearch").performTextInput("运输")
+        onNodeWithTag("banUnit-transport").assertIsDisplayed().performClick()
+        capture("compact")
+        onNodeWithTag("banApply").assertIsDisplayed().performClick()
+        waitForIdle()
+        assertEquals(listOf<UnitType>(units[1], units[4], units[13]), applied)
+    }
+
+    @Test
+    fun largeTextKeepsActionsReachableOnSmallPhones() = runDesktopComposeUiTest(width = 320, height = 600) {
+        open("en", fontScale = 1.3f)
+        onNodeWithTag("banUnitSearch").performTextInput("builder")
+        onNodeWithTag("banUnit-builder").performClick()
+        capture("small-english")
+        onNodeWithText("Apply").assertIsDisplayed().performClick()
+        waitForIdle()
+        assertEquals(listOf<UnitType>(units[4]), applied)
+    }
+
+    @Test
+    fun shortLandscapeAllowsClearingTheEntireListFromFilteredResults() =
+        runDesktopComposeUiTest(width = 740, height = 360) {
+            open("en")
+            onNodeWithTag("banUnitSearch").performTextInput("bUiLdEr")
+            onNodeWithTag("banUnit-builder").assertIsOn()
+            onNodeWithTag("banUnit-builderShip").assertIsOff()
+            capture("landscape")
+            onNodeWithText("Clear all").performClick()
+            onNodeWithTag("banApply").assertIsDisplayed().performClick()
+            waitForIdle()
+            assertTrue(closed)
+            assertEquals(emptyList<UnitType>(), applied)
+        }
+}

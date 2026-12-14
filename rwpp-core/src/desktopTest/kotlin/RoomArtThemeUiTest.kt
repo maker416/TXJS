@@ -318,35 +318,48 @@ class RoomArtThemeUiTest {
             }
         }
 
-    @Test fun expandedUnitRowsDoNotRereadEngineLabelsPerFrameOrReplayOnScroll() =
+    @Test fun unitGridReadsLabelsOnceAcrossCategoryMotionScrollingAndSearch() =
         runDesktopComposeUiTest(width = 840, height = 600) {
-            var labelReads = 0
-            unitTypes = List(40) { index ->
+            val labelReads = IntArray(40)
+            unitTypes = List(labelReads.size) { index ->
                 stub(UnitType::class.java) { method, _ -> when (method) {
                     "getMovementType" -> MovementType.LAND
-                    "getDisplayName" -> { labelReads++; "Unit $index" }
+                    "getDisplayName" -> { labelReads[index]++; "Unit $index" }
                     "getName" -> "unit_$index"
                     else -> error("Unexpected unit access: $method")
                 } }
             }
+            fun assertLabelsReadOnce() = labelReads.forEachIndexed { index, count ->
+                assertEquals(1, count, "Display name reads for unit_$index")
+            }
             appKoin.get<Settings>().setUiAnimationsEnabled(true)
             show { BanUnitViewDialog(true, {}, emptyList()) {} }
-            mainClock.autoAdvance = false
-            onNodeWithText("LAND: 40").performClick()
-            mainClock.advanceTimeBy(64)
             val first = onNodeWithText("Unit 0", useUnmergedTree = true)
+            first.assertIsDisplayed()
+            assertLabelsReadOnce()
+
+            mainClock.autoAdvance = false
+            onNodeWithTag("banCategory-LAND").performClick()
+            mainClock.advanceTimeBy(64)
             val entering = first.fetchSemanticsNode().boundsInRoot.width
-            val readsDuringEntry = labelReads
             mainClock.advanceTimeBy(80)
             assertTrue(first.fetchSemanticsNode().boundsInRoot.width > entering)
-            assertEquals(readsDuringEntry, labelReads)
+            assertLabelsReadOnce()
             mainClock.advanceTimeBy(200)
-            onNode(hasScrollToIndexAction()).performScrollToIndex(30)
+            onNodeWithTag("banUnitGrid").performScrollToIndex(30)
             mainClock.advanceTimeBy(48)
             val scrolled = onNodeWithText("Unit 30", useUnmergedTree = true)
             val width = scrolled.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.width
             mainClock.advanceTimeBy(300)
             assertEquals(width, scrolled.fetchSemanticsNode().boundsInRoot.width, 0.01f)
+            assertLabelsReadOnce()
+
+            mainClock.autoAdvance = true
+            onNodeWithTag("banUnitSearch").performTextInput("UNIT_0")
+            first.assertIsDisplayed()
+            onNodeWithText("Unit 1", useUnmergedTree = true).assertDoesNotExist()
+            scrolled.assertDoesNotExist()
+            assertLabelsReadOnce()
         }
 
     @Test fun listDetectorKeepsCompactPlayerSlotsStable() = listDetectorKeepsSlotsStable(800, 900, WindowManager.Middle)
