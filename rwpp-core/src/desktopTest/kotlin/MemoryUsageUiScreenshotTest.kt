@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,6 +39,7 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertRangeInfoEquals
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasProgressBarRangeInfo
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -187,26 +187,21 @@ class MemoryUsageUiScreenshotTest {
             setContent {
                 TestTheme {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Surface(Modifier.width(300.dp), shape = RoundedCornerShape(12.dp)) {
-                            Column(
-                                Modifier.padding(horizontal = 22.dp, vertical = 18.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                StructuredLoadingContent(StructuredLoadingMessage("units", "893", "custom_unit"))
-                                MemoryUsageContent(critical, compact = true)
-                                LinearProgressIndicator(Modifier.fillMaxWidth().height(4.dp))
-                            }
-                        }
+                        ModReloadCard("Loading units - 893 (custom_unit)", critical)
                     }
                 }
             }
             waitForIdle()
+            save("memory_loading_narrow_critical.png")
             assertTextFits("470.0 MiB")
             assertTextFits("512.0 MiB")
-            assertTextFits("应用总内存占用（RSS）：1.0 GiB")
-            assertPhysicalMemoryFits()
+            assertTextFits("RSS")
+            assertTextFits("6.0 GiB / 8.0 GiB")
+            assertTextFits("设备可用  2.0 GiB")
+            assertTextFits("原生堆：500.0 MiB")
+            onNode(hasProgressBarRangeInfo(ProgressBarRangeInfo(0.75f, 0f..1f))).assertIsDisplayed()
+            onNodeWithText(readI18n("memory.critical")).performScrollTo()
             assertTextFits(readI18n("memory.critical"))
-            save("memory_loading_narrow_critical.png")
         }
 
     private fun ComposeUiTest.assertPhysicalMemoryFits() {
@@ -220,7 +215,9 @@ class MemoryUsageUiScreenshotTest {
         val layouts = mutableListOf<TextLayoutResult>()
         node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { action -> action(layouts) }
         assertTrue(layouts.isNotEmpty(), "missing text layout: $text")
-        assertFalse(layouts.any { it.hasVisualOverflow }, "memory text clipped: $text")
+        assertFalse(layouts.any { it.hasVisualOverflow }, "memory text clipped: $text ${layouts.map {
+            listOf(it.size, it.didOverflowWidth, it.didOverflowHeight, it.layoutInput.constraints)
+        }}")
     }
 
     private fun ComposeUiTest.save(name: String) {

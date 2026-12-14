@@ -58,7 +58,7 @@ import kotlin.math.roundToLong
  * 模组页与加载视图共用采样器，避免弹窗叠在模组页时重复查询系统。
  * 最后一个视图退出组合后立即停止采样，并清除旧值；下次显示时重新采样。
  */
-private val memoryUsageSamples = flow<MemoryUsage?> {
+internal val memoryUsageSamples = flow<MemoryUsage?> {
     while (currentCoroutineContext().isActive) {
         val sample = try {
             readMemoryUsage()
@@ -344,7 +344,7 @@ internal fun MemoryUsageContent(
     }
 }
 
-private fun formatMemoryBytes(bytes: Long): String {
+internal fun formatMemoryBytes(bytes: Long): String {
     val useGiB = bytes >= 1_073_741_824L
     val divisor = if (useGiB) 1_073_741_824.0 else 1_048_576.0
     val tenths = (bytes.coerceAtLeast(0L) / divisor * 10).roundToLong()

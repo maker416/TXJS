@@ -840,14 +840,11 @@ fun App(
                     }
                 }
 
-                LoadingView(
-                    reloadingModViewVisible && !inRoomSyncActive && !directApplying &&
-                        !ModSyncController.cancellingReload && !restoringGameplayHallContent,
-                    onLoaded = {},
-                    showProtectedModHint = true,
-                    showMemoryUsage = true,
-                    inlineDesktop = appContext.isDesktop(),
-                ) { null }
+                if (!inRoomSyncActive && !directApplying &&
+                    !ModSyncController.cancellingReload && !restoringGameplayHallContent
+                ) {
+                    ModReloadDialog(visible = reloadingModViewVisible, inlineDesktop = appContext.isDesktop())
+                }
 
                 LoadingView(
                     ModSyncController.cancellingReload,

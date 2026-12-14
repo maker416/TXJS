@@ -15,9 +15,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.ComposePanel
+import androidx.compose.ui.layout.onGloballyPositioned
 import io.github.rwpp.appKoin
 import io.github.rwpp.config.Settings
 import io.github.rwpp.widget.LoadingView
+import io.github.rwpp.widget.ModReloadDialog
 import io.github.rwpp.widget.loadingMessage
 import org.junit.Assume.assumeFalse
 import org.junit.Assume.assumeTrue
@@ -62,12 +64,11 @@ class ReloadLoadingWindowTest {
                     setContent {
                         val currentVisible = visible
                         MaterialTheme {
-                            Box(Modifier.fillMaxSize()) {
+                            Box(Modifier.fillMaxSize().onGloballyPositioned {
+                                if (inline && currentVisible) loaded.set(true)
+                            }) {
                                 if (inline) {
-                                    LoadingView(currentVisible, onLoaded = {}, inlineDesktop = true) {
-                                        loaded.set(true)
-                                        null
-                                    }
+                                    ModReloadDialog(currentVisible, inlineDesktop = true)
                                 } else {
                                     // 同时编译原签名调用，避免新增重载改变普通调用的分派。
                                     LoadingView(currentVisible, onLoaded = {}) {
@@ -98,7 +99,7 @@ class ReloadLoadingWindowTest {
                     assertTrue(owner!!.ownedWindows.any { it.isVisible },
                         "普通或嵌套 LoadingView 必须保留原生窗口")
                 }
-                loadingMessage = "Reload progress updated"
+                loadingMessage = "Loading units - 148 (unit pack)"
             }
             val heartbeat = CountDownLatch(1)
             SwingUtilities.invokeLater { heartbeat.countDown() }

@@ -414,8 +414,14 @@ internal fun String.toStructuredLoadingMessage(): StructuredLoadingMessage? {
 fun ProtectedModLoadNotice(
     loadingText: String,
     darkSplash: Boolean = false,
+) = ProtectedModLoadNotice(loadingText, loadingProtectedModNames, darkSplash)
+
+@Composable
+internal fun ProtectedModLoadNotice(
+    loadingText: String,
+    names: List<String>,
+    darkSplash: Boolean = false,
 ) {
-    val names = loadingProtectedModNames
     if (names.isEmpty()) return
 
     val current = names.firstOrNull { it.matchesProtectedModName(loadingText) }
@@ -482,7 +488,7 @@ private fun String.matchesProtectedModName(loadingText: String): Boolean {
     return head.length >= 2 && loadingText.contains(head, ignoreCase = true)
 }
 
-private fun StructuredLoadingMessage.stageLabel(): String {
+internal fun StructuredLoadingMessage.stageLabel(): String {
     return when (stage.lowercase()) {
         "units" -> readI18n("mod.loadingUnits")
         "mod", "mods" -> readI18n("mod.loadingMods")

@@ -155,12 +155,17 @@ internal fun AnimatedTransitionDialogInternal(
     inlineDesktop: Boolean,
     onDismissStarted: () -> Unit = {},
     motion: DialogMotion,
+    externalVisibility: MutableTransitionState<Boolean>? = null,
     content: @Composable (AnimatedTransitionDialogHelper) -> Unit,
 ) {
     val animated = uiAnimationsEnabled()
     val desktopScrim = inlineDesktop || desktopDialogProperties != null
-    val awaitWindow = remember { animated && !inlineDesktop && desktopDialogProperties != null }
-    val visibility = remember { MutableTransitionState(!animated).apply { targetState = !awaitWindow } }
+    val awaitWindow = remember {
+        externalVisibility == null && animated && !inlineDesktop && desktopDialogProperties != null
+    }
+    val visibility = externalVisibility ?: remember {
+        MutableTransitionState(!animated).apply { targetState = !awaitWindow }
+    }
     var dismissRequested by remember { mutableStateOf(false) }
     val currentOnDismissRequest by rememberUpdatedState(onDismissRequest)
     val currentOnDismissStarted by rememberUpdatedState(onDismissStarted)
