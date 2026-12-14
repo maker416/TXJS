@@ -474,6 +474,7 @@ listDetectorKick = "Kick Probe"
 listDetectorHostOnly = "Only the host can kick a probe that is still in the waiting room."
 
 [multiplayer.room.unitPicker]
+loading = "Loading unit previews…"
 hint = "Select Apply in Room Options to ban these units for all players."
 search = "Search by unit name or ID"
 clearSearch = "Clear search"
