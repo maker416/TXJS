@@ -43,6 +43,8 @@ data class RoomSnapshot(
     /** `isHost || isHostServer`（本地服务器掌管者）。 */
     val isHost: Boolean = false,
     val visiblePlayers: List<Player> = emptyList(),
+    /** 房间选项仅对本地主机开放，代理房主只能查看。 */
+    val isLocalHost: Boolean = false,
 )
 
 object RoomSnapshotStore {
@@ -73,13 +75,15 @@ object RoomSnapshotStore {
             .distinctBy { System.identityHashCode(it) }
             .sortedBy { it.team }
         if (AnonymousPlayerNames.enabled) AnonymousPlayerNames.observe(room, players, room.localPlayer)
+        val isLocalHost = runCatching { room.isHost }.getOrDefault(false)
         _snapshot.value = RoomSnapshot(
             players = players,
             selectedMap = runCatching { room.selectedMap }.getOrNull(),
             displayMapName = runCatching { room.displayMapName }.getOrDefault(""),
             mapType = runCatching { room.mapType }.getOrDefault(MapType.SkirmishMap),
-            isHost = runCatching { room.isHost || room.isHostServer }.getOrDefault(false),
+            isHost = isLocalHost || runCatching { room.isHostServer }.getOrDefault(false),
             visiblePlayers = players.filterNot { ListDetectorPlayers.hasDetectorMarker(it.name) },
+            isLocalHost = isLocalHost,
         )
     }
 }

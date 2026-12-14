@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -144,6 +145,12 @@ class RoomArtThemeUiTest {
     private var additions = 0
     private var locked = false
     private var roomDetailsReads = 0
+    private val appliedPlayerLimitsAndIncome = mutableListOf<Pair<Int, Float>>()
+    private val appliedUnitsAndControl = mutableListOf<Pair<Int, Boolean>>()
+    private val appliedSpeeds = mutableListOf<Float>()
+    private val savedUnitCaps = mutableListOf<Int>()
+    private val appliedUnitCaps = mutableListOf<Int>()
+    private val appliedBans = mutableListOf<List<String>>()
 
     @BeforeTest
     fun setup() {
@@ -172,12 +179,18 @@ class RoomArtThemeUiTest {
                 "getDisplayMapName" -> gameMap.displayName()
                 "getLockedRoom" -> locked
                 "setLockedRoom" -> { locked = args!![0] as Boolean; Unit }
-                "getStartingCredits" -> 4000
+                "getStartingCredits" -> 0 // The engine uses the preset index for the default $4000.
                 "getStartingUnits", "getAiDifficulty", "getRandomSeed" -> 1
                 "getFogMode" -> FogMode.entries.first()
                 "getSharedControl", "getNoNukes", "getTeamLock", "getRevealedMap" -> false
                 "getAllowSpectators" -> true
                 "getIncomeMultiplier", "getGameSpeed" -> 1f
+                "applyRoomConfig" -> {
+                    appliedPlayerLimitsAndIncome += (args!![0] as Int) to (args[6] as Float)
+                    appliedUnitsAndControl += (args[3] as Int) to (args[1] as Boolean)
+                    Unit
+                }
+                "setGameSpeed" -> { appliedSpeeds += args!![0] as Float; Unit }
                 "getTeamMode" -> null
                 "getMods" -> emptyArray<String>()
                 "roomDetails" -> { roomDetailsReads++; "Room: Q123456\nMap: Theme test map\nPlayers: 4/8\nCredits: 4000\nFog: Basic" }
@@ -188,14 +201,19 @@ class RoomArtThemeUiTest {
                 else -> error("Unexpected room access: $method")
             }
         }
-        game = stub(Game::class.java) { method, _ ->
+        game = stub(Game::class.java) { method, args ->
             when (method) {
                 "getGameRoom" -> room
-                "getStartingUnitOptions" -> emptyList<Pair<Int, String>>()
+                "getStartingUnitOptions" -> listOf(1 to "Normal (1 builder)", 17 to "Small Army")
                 "getAllUnitTypes" -> unitTypes
                 "getAllMaps", "getAllMapsByMapType" -> listOf(gameMap)
                 "isGaming", "isGameCouldContinue" -> false
-                "setUserName", "onBanUnits" -> Unit
+                "setUserName" -> Unit
+                "setTeamUnitCapHostGame" -> { appliedUnitCaps += args!![0] as Int; Unit }
+                "onBanUnits" -> {
+                    appliedBans += (args!![0] as List<*>).map { (it as UnitType).name }
+                    Unit
+                }
                 else -> error("Unexpected game access: $method")
             }
         }
@@ -227,7 +245,11 @@ class RoomArtThemeUiTest {
                         "teamUnitCapHostedGame" -> 500
                         else -> null
                     }
-                    "saveConfig", "saveAllConfig", "saveSingleConfig", "setGameConfig" -> Unit
+                    "setGameConfig" -> {
+                        if (args!![0] == "teamUnitCapHostedGame") savedUnitCaps += args[1] as Int
+                        Unit
+                    }
+                    "saveConfig", "saveAllConfig", "saveSingleConfig" -> Unit
                     else -> error("Unexpected config access: $method")
                 }
             } }
@@ -290,6 +312,150 @@ class RoomArtThemeUiTest {
     @Test fun narrowRoomKeepsCommittedGeometryAcrossArtworkChanges() = geometry(360, 900, WindowManager.Small)
     @Test fun middleRoomKeepsCommittedGeometryAcrossArtworkChanges() = geometry(800, 600, WindowManager.Middle)
     @Test fun largeRoomKeepsCommittedGeometryAcrossArtworkChanges() = geometry(1280, 1000, WindowManager.Large)
+
+    private fun ComposeUiTest.captureOptions(name: String) {
+        val output = File("../build/artifacts/room-options").apply { mkdirs() }
+        val card = onNodeWithTag("room-options-dialog", useUnmergedTree = true)
+        ImageIO.write(card.captureToImage().toAwtImage(), "png", File(output, "$name.png"))
+    }
+
+    @Test fun roomOptionsFitDesktopAndSupportPresets() = runDesktopComposeUiTest(width = 1366, height = 768) {
+        maxPlayerCount = 10
+        showRoom(WindowManager.Large)
+        onNodeWithTag("room-action-options", useUnmergedTree = true).performClick()
+        onNodeWithTag("room-options-decrease").assertIsDisplayed().assertIsNotEnabled()
+        onNodeWithText(readI18n("multiplayer.room.keepCurrentTeam")).assertIsDisplayed()
+        captureOptions("desktop")
+        onNodeWithText(readI18n("multiplayer.room.sharedControl")).assertIsOff().performClick().assertIsOn()
+        onNodeWithText(readI18n("multiplayer.room.startingUnit")).performClick()
+        onNodeWithText(readI18n("multiplayer.room.startingUnitOption.smallArmy")).performClick()
+        onNodeWithTag("room-option-income-presets").performClick()
+        onNodeWithText("2.5").performClick()
+        onNodeWithTag("room-option-income", useUnmergedTree = true).assert(hasText("2.5"))
+        val speed = onNodeWithTag("room-option-speed", useUnmergedTree = true)
+        speed.performTextClearance()
+        onNodeWithTag("room-options-apply").assertIsNotEnabled()
+        speed.performTextInput("0")
+        onNodeWithTag("room-options-apply").assertIsNotEnabled()
+        speed.performTextInput(".5")
+        onNodeWithTag("room-options-apply").assertIsEnabled()
+        onNodeWithTag("room-options-apply").performClick()
+        runOnIdle {
+            assertEquals(.5f, appliedSpeeds.single())
+            assertEquals(17 to true, appliedUnitsAndControl.single())
+        }
+    }
+
+    @Test fun roomOptionsScrollWithoutMovingActionsOnLandscape() = optionsViewport(740, 360, "zh")
+    @Test fun roomOptionsScrollWithoutMovingActionsOnPortrait() = optionsViewport(360, 780, "zh")
+    @Test fun roomOptionsFitEnglish() = optionsViewport(1024, 720, "en")
+    @Test fun roomOptionsWithLargeTextAndLightTheme() = optionsViewport(420, 750, "en", largeText = true)
+
+    private fun optionsViewport(width: Int, height: Int, language: String, largeText: Boolean = false) =
+        runDesktopComposeUiTest(width = width, height = height) {
+            maxPlayerCount = 10
+            reloadI18n()
+            i18nTable = Toml.parseToTomlTable(File("src/commonMain/composeResources/files/bundle_$language.toml").readText())
+            show {
+                if (largeText) {
+                    CompositionLocalProvider(LocalDensity provides Density(1f, 1.4f)) {
+                        MaterialTheme(colorScheme = lightColorScheme()) {
+                            RoomOptionsDialog(true, true, players.size, emptyList()) {}
+                        }
+                    }
+                } else {
+                    RoomOptionsDialog(true, true, players.size, emptyList()) {}
+                }
+            }
+            val apply = onNodeWithTag("room-options-apply")
+            val before = apply.assertIsDisplayed().getUnclippedBoundsInRoot()
+            captureOptions("$language-$width")
+            onNodeWithTag("room-options-increase").performScrollTo().assertIsDisplayed().performClick()
+            if (width < 1024) {
+                onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange), useUnmergedTree = true)
+                    .performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, height.toFloat()) }
+            }
+            waitForIdle()
+            assertEquals(before, apply.assertIsDisplayed().getUnclippedBoundsInRoot())
+            val slider = onNodeWithContentDescription(readI18n("multiplayer.room.maxPlayer"))
+            assertTrue(slider.assertIsDisplayed().getUnclippedBoundsInRoot().bottom <= before.top)
+            captureOptions("$language-$width-end")
+            apply.performClick()
+            runOnIdle { assertEquals(11, appliedPlayerLimitsAndIncome.single().first) }
+        }
+
+    private fun assertNoRoomOptionWrites() {
+        assertTrue(appliedPlayerLimitsAndIncome.isEmpty())
+        assertTrue(appliedSpeeds.isEmpty())
+        assertTrue(savedUnitCaps.isEmpty())
+        assertTrue(appliedUnitCaps.isEmpty())
+        assertTrue(appliedBans.isEmpty())
+    }
+
+    @Test fun roomOptionsKeepDraftAcrossUnitPickerAndCommitOnlyOnApply() =
+        runDesktopComposeUiTest(width = 1280, height = 900) {
+            maxPlayerCount = 10
+            unitTypes = listOf(stub(UnitType::class.java) { method, _ -> when (method) {
+                "getMovementType" -> MovementType.LAND
+                "getDisplayName" -> "Builder"
+                "getName" -> "builder"
+                else -> error("Unexpected unit access: $method")
+            } })
+            showRoom(WindowManager.Large)
+            fun node(tag: String) = onNodeWithTag(tag, useUnmergedTree = true)
+            fun editRoomOptions() {
+                node("room-action-options").performClick()
+                node("room-options-dialog").assertIsDisplayed()
+                node("room-option-cap").assert(hasText("500")).performTextReplacement("750")
+                node("room-option-speed").performTextReplacement("1.25")
+                node("room-option-income").performTextReplacement("2.75")
+                node("room-options-increase").performClick()
+                node("room-options-ban").performClick()
+                onNode(isToggleable() and hasAnySibling(hasText("LAND: 1")), useUnmergedTree = true)
+                    .assertIsOff().performClick()
+                node("room-ban-confirm").performClick()
+                node("room-options-dialog").assertIsDisplayed()
+                node("room-option-cap").assert(hasText("750"))
+                node("room-option-speed").assert(hasText("1.25"))
+                node("room-option-income").assert(hasText("2.75"))
+                runOnIdle { assertNoRoomOptionWrites() }
+            }
+
+            editRoomOptions()
+            node("room-options-cancel").performClick()
+            node("room-options-dialog").assertDoesNotExist()
+            runOnIdle { assertNoRoomOptionWrites() }
+
+            editRoomOptions()
+            node("room-options-apply").performClick()
+            node("room-options-dialog").assertDoesNotExist()
+            runOnIdle {
+                assertEquals(listOf(11 to 2.75f), appliedPlayerLimitsAndIncome)
+                assertEquals(listOf(1.25f), appliedSpeeds)
+                assertEquals(listOf(750), savedUnitCaps)
+                assertEquals(listOf(750), appliedUnitCaps)
+                assertEquals(listOf(listOf("builder")), appliedBans)
+            }
+        }
+
+    @Test fun guestsCanInspectRoomOptionsWithoutEditingOrSaving() =
+        runDesktopComposeUiTest(width = 800, height = 700) {
+            authority = false
+            SwingUtilities.invokeAndWait { RoomSnapshotStore.resample(game) }
+            showRoom(WindowManager.Middle)
+            onNodeWithTag("room-action-options", useUnmergedTree = true).performClick()
+            val dialog = hasTestTag("room-options-dialog")
+            onNode(dialog, useUnmergedTree = true).assertIsDisplayed()
+            captureOptions("guest")
+            listOf("room-option-cap", "room-options-ban", "room-options-apply").forEach {
+                onNodeWithTag(it, useUnmergedTree = true).assertDoesNotExist()
+            }
+            onAllNodes(hasAnyAncestor(dialog) and isEnabled() and (hasSetTextAction() or isToggleable()),
+                useUnmergedTree = true).assertCountEquals(0)
+            onNodeWithTag("room-options-close", useUnmergedTree = true).performClick()
+            onNode(dialog, useUnmergedTree = true).assertDoesNotExist()
+            runOnIdle { assertNoRoomOptionWrites() }
+        }
 
     @Test fun repeatedPlayerConfigurationEntersAndDismissesFromOutside() =
         runDesktopComposeUiTest(width = 1280, height = 800) {

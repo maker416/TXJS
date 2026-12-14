@@ -26,11 +26,13 @@ import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import io.github.rwpp.LocalWindowManager
 import io.github.rwpp.game.Game
 import io.github.rwpp.game.units.MovementType
 import io.github.rwpp.game.units.UnitType
+import io.github.rwpp.i18n.readI18n
 import io.github.rwpp.widget.*
 import org.koin.compose.koinInject
 
@@ -88,7 +90,7 @@ fun BanUnitViewDialog(
                     item(key = t.name) {
                         val checked = remember(units, selectedUnits.size) { selectedUnits.containsAll(units) }
                         BanUnitHeader("$t: ${units.size}", motion != null, checked,
-                            { if (!checked) selectedUnits.addAll(units) else selectedUnits.removeAll(units) }
+                            { if (!checked) selectedUnits.addAll(units.filterNot { it in selectedUnits }) else selectedUnits.removeAll(units) }
                         ) {
                             if (!expanded.add(t)) expanded.remove(t)
                         }
@@ -112,13 +114,13 @@ fun BanUnitViewDialog(
 
             LargeDividingLine { 0.dp }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                RWTextButton("Clear", Modifier.padding(5.dp)) {
+                RWTextButton(readI18n("multiplayer.room.clearBans"), Modifier.padding(5.dp)) {
                     onSelectedUnits(listOf())
                     d()
                 }
 
-                RWTextButton("Apply", Modifier.padding(5.dp)) {
-                    onSelectedUnits(selectedUnits)
+                RWTextButton(readI18n("common.done"), Modifier.padding(5.dp).testTag("room-ban-confirm")) {
+                    onSelectedUnits(selectedUnits.toList())
                     d()
                 }
             }
@@ -220,7 +222,7 @@ private fun FilterField(filter: String, onFilterChange: (String) -> Unit) {
         contentAlignment = Alignment.Center
     ) {
         RWSingleOutlinedTextField(
-            "Filter",
+            readI18n("multiplayer.room.findUnit"),
             filter,
             modifier = Modifier.fillMaxWidth(.5f).padding(5.dp),
             leadingIcon = { Icon(Icons.Default.Search, null) }

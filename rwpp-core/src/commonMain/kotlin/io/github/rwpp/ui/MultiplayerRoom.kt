@@ -97,10 +97,7 @@ import io.github.rwpp.external.Extension
 import io.github.rwpp.external.ExternalHandler
 import io.github.rwpp.game.*
 import io.github.rwpp.game.base.Difficulty
-import io.github.rwpp.game.map.FogMode
 import io.github.rwpp.game.map.MapType
-import io.github.rwpp.game.team.TeamMode
-import io.github.rwpp.game.units.UnitType
 import io.github.rwpp.i18n.I18nType
 import io.github.rwpp.i18n.readI18n
 import io.github.rwpp.io.SizeUtils
@@ -204,7 +201,6 @@ fun MultiplayerRoomView(isSandboxGame: Boolean = false, onExit: () -> Unit) {
     val displayMapName = snapshot.displayMapName
 
     var optionVisible by remember { mutableStateOf(false) }
-    var banUnitVisible by remember { mutableStateOf(false) }
     var showForceStartConfirm by remember { mutableStateOf(false) }
     var inviteDialogVisible by remember { mutableStateOf(false) }
     var showUnsyncedInRoomBlock by remember { mutableStateOf(false) }
@@ -217,7 +213,6 @@ fun MultiplayerRoomView(isSandboxGame: Boolean = false, onExit: () -> Unit) {
     val isPublishing = publishState is PublishToListUiState.Loading || publishJob?.isActive == true
     //var downloadModViewVisible by remember { mutableStateOf(false) }
     //var loadModViewVisible by remember { mutableStateOf(false) }
-    var selectedBanUnits by remember { mutableStateOf(listOf<UnitType>()) }
 
     // 发布到列表后的状态
     val configIO = koinInject<ConfigIO>()
@@ -452,18 +447,16 @@ fun MultiplayerRoomView(isSandboxGame: Boolean = false, onExit: () -> Unit) {
         lastSelectedIndex = index
     }
 
-    MultiplayerOption(
-        optionVisible,
-        { optionVisible = false },
-        updateAction,
-        extensions,
-        { banUnitVisible = true; optionVisible = false },
+    RoomOptionsDialog(
+        visible = optionVisible,
+        canEdit = snapshot.isLocalHost,
+        playerCount = players.size,
+        extensions = extensions,
+        onDismiss = {
+            optionVisible = false
+            updateAction()
+        },
     )
-
-    BanUnitViewDialog(banUnitVisible, { banUnitVisible = false }, selectedBanUnits) {
-        selectedBanUnits = it
-        game.onBanUnits(it)
-    }
 
     suspend fun ensureMinPublishLoading(startMs: Long) {
         val remaining = PUBLISH_LOADING_MIN_MS - (System.currentTimeMillis() - startMs)
@@ -1430,32 +1423,6 @@ internal fun ListDetectorDialog(
 }
 
 @Composable
-private fun MultiplayerOption(
-    label: String,
-    value: Boolean,
-    enabled: Boolean = true,
-    onValueChange: (Boolean) -> Unit,
-) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center
-    ) {
-        RWCheckbox(
-            value,
-            onCheckedChange = { onValueChange(!value) },
-            modifier = Modifier.padding(5.dp),
-            enabled
-        )
-        Text(
-            label,
-            modifier = Modifier.padding(5.dp),
-            style = MaterialTheme.typography.headlineMedium,
-            color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.inversePrimary
-        )
-    }
-}
-
-@Composable
 private fun PlayerOverrideDialog(
     visible: Boolean,
     onDismissRequest: () -> Unit,
@@ -1684,7 +1651,7 @@ private fun PlayerOverrideDialog(
     }
 }
 
-private fun difficultyDisplayName(difficulty: Difficulty): String = when (difficulty) {
+internal fun difficultyDisplayName(difficulty: Difficulty): String = when (difficulty) {
     Difficulty.VeryEasy -> readI18n("common.difficultyLevel.veryEasy")
     Difficulty.Easy -> readI18n("common.difficultyLevel.easy")
     Difficulty.Medium -> readI18n("common.difficultyLevel.medium")
@@ -1693,24 +1660,7 @@ private fun difficultyDisplayName(difficulty: Difficulty): String = when (diffic
     Difficulty.Impossible -> readI18n("common.difficultyLevel.impossible")
 }
 
-private fun fogModeDisplayName(fogMode: FogMode): String = when (fogMode) {
-    FogMode.NoFog -> readI18n("common.fogMode.noFog")
-    FogMode.BasicFog -> readI18n("common.fogMode.basicFog")
-    FogMode.LOSFog -> readI18n("common.fogMode.losFog")
-}
-
-private fun teamModeDisplayName(mode: TeamMode): String = when (mode.name) {
-    "2t" -> readI18n("multiplayer.room.teamMode.twoTeams")
-    "3t" -> readI18n("multiplayer.room.teamMode.threeTeams")
-    "FFA" -> readI18n("multiplayer.room.teamMode.ffa")
-    "spectators" -> readI18n("multiplayer.room.teamMode.spectators")
-    "random-team" -> readI18n("multiplayer.room.teamMode.randomTeam")
-    "all-vs-ai" -> readI18n("multiplayer.room.teamMode.allVsAi")
-    "all-vs-2" -> readI18n("multiplayer.room.teamMode.allVs2")
-    else -> mode.displayName
-}
-
-private fun localizeStartingUnitOption(raw: String): String = when (raw.trim()) {
+internal fun localizeStartingUnitOption(raw: String): String = when (raw.trim()) {
     "Normal (1 builder)" -> readI18n("multiplayer.room.startingUnitOption.normal1Builder")
     "Small Army" -> readI18n("multiplayer.room.startingUnitOption.smallArmy")
     "3 Engineers" -> readI18n("multiplayer.room.startingUnitOption.threeEngineers")
@@ -1718,400 +1668,6 @@ private fun localizeStartingUnitOption(raw: String): String = when (raw.trim()) 
     "Experimental Spider" -> readI18n("multiplayer.room.startingUnitOption.experimentalSpider")
     else -> raw
 }
-
-@Composable
-private fun RoomOptionFieldRow(content: @Composable RowScope.() -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.Top,
-        content = content,
-    )
-}
-
-@Composable
-private fun MultiplayerOption(
-    visible: Boolean,
-    onDismissRequest: () -> Unit,
-    update: () -> Unit,
-    extensions: List<Extension>,
-    onShowBanUnitDialog: () -> Unit,
-) = AnimatedAlertDialog(
-    visible, onDismissRequest = { onDismissRequest(); update() }
-) { dismiss ->
-    val game = koinInject<Game>()
-    val room = game.gameRoom
-    val configIO = koinInject<ConfigIO>()
-
-    val players = remember { room.getPlayers() }
-
-    var noNukes by remember { mutableStateOf(room.noNukes) }
-    var sharedControl by remember { mutableStateOf(room.sharedControl) }
-    var allowSpectators by remember { mutableStateOf(room.allowSpectators) }
-    var teamLock by remember { mutableStateOf(room.teamLock) }
-    var aiDifficulty by remember { mutableStateOf(room.aiDifficulty) }
-    var fogMode by remember { mutableStateOf(room.fogMode) }
-    var startingUnits by remember { mutableStateOf(room.startingUnits) }
-    var teamMode by remember { mutableStateOf(room.teamMode) }
-    var startingCredits by remember { mutableStateOf(room.startingCredits) }
-    var maxPlayerCount by remember { mutableStateOf(room.maxPlayerCount) }
-    var realIncomeMultiplier by remember { mutableStateOf(room.incomeMultiplier) }
-    var incomeMultiplierText by remember { mutableStateOf(room.incomeMultiplier.toString()) }
-    var gameSpeed by remember { mutableStateOf(room.gameSpeed) }
-    var teamUnitCapHostedGame by remember {
-        mutableStateOf(configIO.getGameConfig<Int?>("teamUnitCapHostedGame"))
-    }
-
-    val teamModes = remember { TeamMode.modes }
-    val startingOptionList = remember { game.getStartingUnitOptions() }
-    val startingCreditLabels = remember {
-        listOf(
-            readI18n("multiplayer.room.startingCreditsDefault"),
-            "$0",
-            "$1000",
-            "$2000",
-            "$5000",
-            "$10000",
-            "$50000",
-            "$100000",
-            "$200000",
-        )
-    }
-    val keepCurrentTeamLabel = remember { readI18n("multiplayer.room.keepCurrentTeam") }
-    val teamList = remember(keepCurrentTeamLabel) {
-        buildList<Any> {
-            add(keepCurrentTeamLabel)
-            addAll(teamModes)
-        }
-    }
-    // 下拉索引必须挂在对话框层：LazyColumn item 滚出视口会 dispose remember，
-    // 若在 item 内用 room.* 重建，会把尚未 apply 的修改打回默认值。
-    val selectedDifficulty = (aiDifficulty + 2).coerceAtMost(Difficulty.entries.size - 1)
-    val selectedFog = fogMode.ordinal
-    val selectedStartingUnit =
-        startingOptionList.indexOfFirst { it.first == startingUnits }.coerceAtLeast(0)
-    val selectedTeam = teamMode?.let { teamModes.indexOf(it) + 1 } ?: 0
-
-    BorderCard(
-        modifier = Modifier
-            .fillMaxWidth(LargeProportion())
-            .fillMaxHeight(0.88f),
-    ) {
-        Text(
-            readI18n(if (room.isHost) "multiplayer.room.option" else "multiplayer.room.viewOption"),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 20.dp, top = 16.dp, end = 20.dp, bottom = 4.dp),
-            style = MaterialTheme.typography.titleLarge,
-            color = MaterialTheme.colorScheme.primary,
-        )
-
-        LazyColumn(
-            modifier = Modifier
-                .weight(1f)
-                .padding(horizontal = 14.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            item {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    MultiplayerOption(
-                        readI18n("multiplayer.room.noNukes"),
-                        noNukes,
-                        room.isHost,
-                    ) { noNukes = it }
-                    MultiplayerOption(
-                        readI18n("multiplayer.room.sharedControl"),
-                        sharedControl,
-                        room.isHost,
-                    ) { sharedControl = it }
-                    MultiplayerOption(
-                        readI18n("multiplayer.room.allowSpectators"),
-                        allowSpectators,
-                        room.isHost,
-                    ) { allowSpectators = it }
-                    MultiplayerOption(
-                        readI18n("multiplayer.room.teamLock"),
-                        teamLock,
-                        room.isHost,
-                    ) { teamLock = it }
-                }
-            }
-
-            item {
-                RoomOptionFieldRow {
-                    LargeDropdownMenu(
-                        modifier = Modifier.weight(1f),
-                        enabled = room.isHost,
-                        label = readI18n("common.difficulty"),
-                        items = Difficulty.entries,
-                        selectedIndex = selectedDifficulty,
-                        selectedItemToString = ::difficultyDisplayName,
-                        onItemSelected = { index, _ -> aiDifficulty = index - 2 },
-                    )
-
-                    LargeDropdownMenu(
-                        modifier = Modifier.weight(1f),
-                        enabled = room.isHost,
-                        label = readI18n("common.fog"),
-                        items = FogMode.entries,
-                        selectedIndex = selectedFog,
-                        selectedItemToString = ::fogModeDisplayName,
-                        onItemSelected = { index, _ -> fogMode = FogMode.entries[index] },
-                    )
-                }
-            }
-
-            item {
-                RoomOptionFieldRow {
-                    LargeDropdownMenu(
-                        modifier = Modifier.weight(1f),
-                        enabled = room.isHost,
-                        label = readI18n("multiplayer.room.startingUnit"),
-                        items = startingOptionList,
-                        selectedIndex = selectedStartingUnit,
-                        selectedItemToString = { (_, s) -> localizeStartingUnitOption(s) },
-                        onItemSelected = { index, _ ->
-                            startingUnits = startingOptionList[index].first
-                        },
-                    )
-
-                    LargeDropdownMenu(
-                        modifier = Modifier.weight(1f),
-                        enabled = room.isHost,
-                        label = readI18n("multiplayer.room.startingCredits"),
-                        items = startingCreditLabels,
-                        selectedIndex = startingCredits,
-                        onItemSelected = { index, _ -> startingCredits = index },
-                    )
-                }
-            }
-
-            item {
-                RoomOptionFieldRow {
-                    LargeDropdownMenu(
-                        modifier = Modifier.weight(1f),
-                        label = readI18n("multiplayer.room.setTeam"),
-                        enabled = room.isHost,
-                        items = teamList,
-                        selectedIndex = selectedTeam,
-                        selectedItemToString = {
-                            if (it is TeamMode) teamModeDisplayName(it) else it.toString()
-                        },
-                        onItemSelected = { index, _ ->
-                            teamMode = if (index == 0) null else teamModes[index - 1]
-                        },
-                    )
-
-                    var incomeExpanded by remember { mutableStateOf(false) }
-                    RWSingleOutlinedTextField(
-                        readI18n("multiplayer.room.incomeMultiplier"),
-                        incomeMultiplierText,
-                        lengthLimitCount = 5,
-                        typeInNumberOnly = true,
-                        enabled = room.isHost,
-                        modifier = Modifier.weight(1f),
-                        trailingIcon = {
-                            val icon =
-                                if (incomeExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown
-                            Icon(
-                                icon,
-                                "",
-                                modifier = Modifier.clickable(!incomeExpanded && room.isHost) { incomeExpanded = !incomeExpanded },
-                            )
-                        },
-                        appendedContent = {
-                            BasicDropdownMenu(
-                                incomeExpanded,
-                                listOf(1f, 1.5f, 2f, 2.5f, 3f, 10f),
-                                onItemSelected = { _, v ->
-                                    incomeMultiplierText = v.toString()
-                                    realIncomeMultiplier = v
-                                },
-                            ) {
-                                incomeExpanded = false
-                            }
-                        },
-                    ) {
-                        incomeMultiplierText = it
-                        realIncomeMultiplier = it.toFloatOrNull() ?: 1f
-                    }
-                }
-            }
-
-            item {
-                RoomOptionFieldRow {
-                    var unitCapExpanded by remember { mutableStateOf(false) }
-                    LaunchedEffect(teamUnitCapHostedGame) {
-                        // 单位上限是房主本地配置，加入者只读查看时不落盘、不下发
-                        if (room.isHost) {
-                            val count = teamUnitCapHostedGame ?: 100
-                            configIO.setGameConfig("teamUnitCapHostedGame", count)
-                            game.setTeamUnitCapHostGame(count)
-                        }
-                    }
-                    if (room.isHost) {
-                        RWSingleOutlinedTextField(
-                            readI18n("multiplayer.room.teamUnitCapHostedGame"),
-                            teamUnitCapHostedGame?.toString() ?: "",
-                            lengthLimitCount = 6,
-                            typeInNumberOnly = true,
-                            enabled = room.isHost,
-                            modifier = Modifier.weight(1f),
-                            typeInOnlyInteger = true,
-                            trailingIcon = {
-                                val icon =
-                                    if (unitCapExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown
-                                Icon(
-                                    icon,
-                                    "",
-                                    modifier = Modifier.clickable(!unitCapExpanded && room.isHost) {
-                                        unitCapExpanded = !unitCapExpanded
-                                    },
-                                )
-                            },
-                            appendedContent = {
-                                BasicDropdownMenu(
-                                    unitCapExpanded,
-                                    listOf(100, 250, 500, 1000, 2000, 5000, 10000),
-                                    onItemSelected = { _, v -> teamUnitCapHostedGame = v },
-                                ) {
-                                    unitCapExpanded = false
-                                }
-                            },
-                        ) {
-                            teamUnitCapHostedGame = it.toIntOrNull()
-                        }
-                    }
-
-                    var speedExpanded by remember { mutableStateOf(false) }
-                    RWSingleOutlinedTextField(
-                        readI18n("multiplayer.room.gameSpeed"),
-                        gameSpeed.toString(),
-                        lengthLimitCount = 5,
-                        typeInNumberOnly = true,
-                        enabled = room.isHost,
-                        modifier = Modifier.weight(1f),
-                        trailingIcon = {
-                            val icon =
-                                if (speedExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown
-                            Icon(
-                                icon,
-                                "",
-                                modifier = Modifier.clickable(!speedExpanded && room.isHost) {
-                                    speedExpanded = !speedExpanded
-                                },
-                            )
-                        },
-                        appendedContent = {
-                            BasicDropdownMenu(
-                                speedExpanded,
-                                listOf(1f, 2f, 3f, 4f, 5f, 6f, 7f, 8f, 9f, 10f),
-                                onItemSelected = { _, v -> gameSpeed = v },
-                            ) {
-                                speedExpanded = false
-                            }
-                        },
-                    ) {
-                        gameSpeed = it.toFloatOrNull() ?: 1f
-                    }
-                }
-            }
-
-            item {
-                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp)) {
-                    Text(
-                        "${readI18n("multiplayer.room.maxPlayer")}：$maxPlayerCount",
-                        modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 4.dp),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Slider(
-                        valueRange = players.size.toFloat()..100f,
-                        modifier = Modifier.fillMaxWidth(),
-                        value = maxPlayerCount.toFloat(),
-                        enabled = room.isHost,
-                        colors = RWSliderColors,
-                        onValueChange = {
-                            maxPlayerCount = it.roundToInt().coerceAtLeast(players.size.coerceAtLeast(10))
-                        },
-                    )
-                }
-            }
-
-            if (room.isHost) {
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center,
-                    ) {
-                        RWTextButton(readI18n("multiplayer.room.banUnits")) {
-                            onShowBanUnitDialog()
-                        }
-                    }
-                }
-            }
-
-            items(extensions, key = { it.config.id }) { extension ->
-                if (extension.isEnabled && extension.extraRoomOptions.isNotEmpty()) {
-                    Column {
-                        Text(
-                            extension.config.displayName,
-                            style = MaterialTheme.typography.headlineLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(start = 5.dp),
-                        )
-
-                        HorizontalDivider(
-                            thickness = 3.dp,
-                            modifier = Modifier.padding(top = 2.dp, bottom = 5.dp),
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-
-                        for (widget in extension.extraRoomOptions) {
-                            widget.Render()
-                        }
-                    }
-                }
-            }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.Center,
-        ) {
-            if (room.isHost) {
-                RWTextButton(readI18n("multiplayer.room.apply")) {
-                    room.applyRoomConfig(
-                        maxPlayerCount,
-                        sharedControl,
-                        startingCredits,
-                        startingUnits,
-                        fogMode,
-                        aiDifficulty,
-                        realIncomeMultiplier,
-                        noNukes,
-                        allowSpectators,
-                        teamLock,
-                        teamMode,
-                    )
-
-                    room.gameSpeed = gameSpeed
-
-                    dismiss()
-                }
-            } else {
-                RWTextButton(readI18n("common.close")) {
-                    dismiss()
-                }
-            }
-        }
-    }
-}
-
 
 private val RoomPlayerNameWeight = 0.6f
 
