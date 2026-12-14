@@ -7,10 +7,13 @@
 
 package io.github.rwpp.desktop.impl
 
+import com.corrodinggames.rts.gameFramework.am as MusicManager
 import com.corrodinggames.rts.gameFramework.e.a as EngineFiles
 import com.corrodinggames.rts.gameFramework.e.g as EngineFileCache
 import com.corrodinggames.rts.gameFramework.i.a as EngineModManager
 import com.corrodinggames.rts.gameFramework.i.b as EngineMod
+import com.corrodinggames.rts.gameFramework.l as GameEngine
+import com.corrodinggames.rts.gameFramework.unlinkMusicArchives
 import com.corrodinggames.rts.gameFramework.utility.ag as EngineZipCache
 import com.corrodinggames.rts.gameFramework.utility.ah as EngineZip
 import io.github.rwpp.game.mod.ModSourceTracker
@@ -31,6 +34,7 @@ internal class DesktopModSourceCache(
     private val cacheFile: (String, String) -> File = { group, path -> File(EngineFileCache.a(group, path, false)) },
     private val listMetadataFiles: (File) -> Array<File>? = File::listFiles,
     private val invalidateResources: ((String) -> Boolean) -> Unit = { DesktopModResourceCache.invalidateSources(it) },
+    private val musicManager: () -> MusicManager? = { GameEngine.B()?.bN },
 ) {
     private data class Selection(val disabled: Boolean, val saved: Boolean)
     private val selections = WeakHashMap<EngineModManager, Map<String, Selection>>()
@@ -45,7 +49,7 @@ internal class DesktopModSourceCache(
         val windows = File.separatorChar == '\\'
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
         while (true) {
-            val closing = releaseArchiveHandles(archive)
+            val closing = unlinkArchives(setOf(archive)) { releaseArchiveHandles(archive) }
             if (windows) {
                 while (closing.any(::isZipOpen)) {
                     val remaining = deadline - System.nanoTime()
@@ -92,11 +96,27 @@ internal class DesktopModSourceCache(
 
     val archiveCount: Int get() = zipMap().let { synchronized(it) { it.size } }
 
-    fun releaseRetired(retired: Set<File>): Int = releaseRetiredModArchives(
-        zipMap(), retired,
-        source = { _, handle -> (openZipField.get(handle) as? ZipFile)?.let { File(it.name) } },
-        unlink = { EngineZipCache.e(it, false) },
-    )
+    fun releaseRetired(retired: Set<File>): Int = unlinkArchives(retired) {
+        releaseRetiredModArchives(
+            zipMap(), retired,
+            source = { _, handle -> (openZipField.get(handle) as? ZipFile)?.let { File(it.name) } },
+            unlink = { EngineZipCache.e(it, false) },
+        )
+    }
+
+    private fun <T> unlinkArchives(archives: Set<File>, unlink: () -> T): T {
+        if (archives.isEmpty()) return unlink()
+        val music = musicManager() ?: return unlink()
+        return music.unlinkMusicArchives({ track ->
+            // java.m 持有逻辑路径，ZIP 表允许同一物理文件有多个挂载别名。
+            val key = archivePath(resolvePath(track)) ?: return@unlinkMusicArchives false
+            val cache = zipMap()
+            val handle = synchronized(cache) { cache[key] ?: cache[archivePath(track)] }
+            val zip = handle?.let { openZipField.get(it) as? ZipFile }
+            val file = zip?.let { File(it.name) } ?: archiveFile(key)
+            file?.canonicalFile in archives
+        }, unlink)
+    }
 
     fun beforeScan(manager: EngineModManager) {
         val mods = mods(manager).toList()
@@ -109,7 +129,9 @@ internal class DesktopModSourceCache(
 
         // ZIP 表使用逻辑路径作 key；同一物理文件可能经多种抽象路径打开。
         val aliases = changed.flatMapTo(linkedSetOf()) { pendingChanges[it].orEmpty() }
-        aliases.forEach { EngineZipCache.e(it, false) }
+        unlinkArchives(changed.mapTo(mutableSetOf(), ::File)) {
+            aliases.forEach { EngineZipCache.e(it, false) }
+        }
         clearMetadata(aliases)
         invalidateResources { key ->
             aliases.any { pathBelongsToSource(key, it) } ||

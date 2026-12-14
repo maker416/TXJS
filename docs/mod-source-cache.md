@@ -40,6 +40,14 @@ Android 对应 `utility.aj` 的 ZIP 表；桌面端对应 `utility.ag`。这些�
 
 文件写入线程只发布变更，不直接操作引擎缓存。普通重载和房内保连接重载仍使用原有线程及 GL 路径；本修复不迁移 Android 引擎入口，也不把耗时解析移入保活主循环。
 
+## 桌面端模组音乐与 ZIP 生命周期
+
+引擎从 `.rwmod` 流式解码背景音乐。停用模组后，`utility.ag.e` 会立即移除 ZIP 缓存项，约 1.5 秒后关闭底层文件。此时播放器若仍在补充音频缓冲，`OggInputStream.readPCM` 会收到 `IOException: Stream closed`，引擎会退出音乐线程并在下一帧显示英文警告。连续切换模组容易遇到这个时序。
+
+`DesktopModSourceCache` 在停用、同路径替换和删除时，先在原版音乐线程的 `am.b` 锁内检查当前与淡出两个播放器，再摘除 ZIP。只停止来自目标归档的曲目。已排队的曲目也可能持有 ZIP 流，必须显式重置解码器。切歌途中仍可用的上一曲可以恢复，否则交给引擎正常选曲。音量和静音设置保持不变。
+
+两个 Kotlin 扩展与原版类同包，以便编译器检查包级字段。升级游戏库时应复核 `am.k/A` 双播放器、`java.n.d()` 的停止行为和 `OpenALMusic.reset()`。进入音乐锁前必须先释放 ZIP 表锁，等待文件句柄关闭和删除重试均在音乐锁外完成。运行 `./gradlew :rwpp-desktop:test --tests '*DesktopModMusicTest' --tests '*DesktopModSourceCacheTest'` 验证。
+
 ## 验证记录与复现
 
 2026-11-16 最终代码验证通过，日志为工作树 `build/mod-source-cache-verified.log`（`BUILD SUCCESSFUL`）：
