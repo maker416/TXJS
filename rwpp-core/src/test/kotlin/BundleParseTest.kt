@@ -8,6 +8,7 @@
 import net.peanuuutz.tomlkt.Toml
 import net.peanuuutz.tomlkt.TomlTable
 import net.peanuuutz.tomlkt.TomlLiteral
+import io.github.rwpp.game.units.MovementType
 import io.github.rwpp.net.ConnectionFailureReason
 import java.text.MessageFormat
 import java.io.File
@@ -25,6 +26,24 @@ class BundleParseTest {
 
     private val bundleDir = File("src/commonMain/composeResources/files")
     private val bundleNames = listOf("bundle_zh.toml", "bundle_en.toml")
+
+    @Test
+    fun unitPickerHasLabelsForAllMovementTypesAndActions() {
+        val keys = MovementType.entries.map { it.name } + listOf(
+            "hint", "search", "clearSearch", "categories", "all", "selectedOnly", "selectAll", "selectMatches",
+            "deselect", "selected", "clear", "undo", "empty", "noMatches", "noSelection", "reset",
+        )
+        bundleNames.forEach { name ->
+            val root = Toml.parseToTomlTable(File(bundleDir, name).readText())
+            val room = (root["multiplayer"] as TomlTable)["room"] as TomlTable
+            val picker = assertNotNull(room["unitPicker"] as? TomlTable)
+            keys.forEach { key ->
+                val text = assertNotNull(picker[key] as? TomlLiteral, "$name: missing unitPicker.$key")
+                assertTrue(text.content.isNotBlank())
+                if (key == "selected") assertTrue(MessageFormat.format(text.content, "19").contains("19"))
+            }
+        }
+    }
 
     @Test
     fun savedGamesManagementKeysExistInAllBundles() {
