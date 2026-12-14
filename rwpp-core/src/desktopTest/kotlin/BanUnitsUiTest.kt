@@ -9,7 +9,12 @@ package io.github.rwpp.ui
 
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Canvas
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.toAwtImage
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.Density
@@ -17,11 +22,15 @@ import io.github.rwpp.appKoin
 import io.github.rwpp.config.Settings
 import io.github.rwpp.game.Game
 import io.github.rwpp.game.units.MovementType
+import io.github.rwpp.game.units.UnitPreviewProvider
 import io.github.rwpp.game.units.UnitType
 import io.github.rwpp.i18n.i18nTable
 import io.github.rwpp.i18n.reloadI18n
 import io.github.rwpp.i18n.setI18nOverride
 import io.github.rwpp.widget.RWPPTheme
+import io.github.rwpp.widget.setUiAnimationsEnabled
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import net.peanuuutz.tomlkt.Toml
 import org.koin.compose.KoinContext
 import org.koin.core.context.startKoin
@@ -69,6 +78,7 @@ class BanUnitsUiTest {
     )
     private var applied: List<UnitType>? = null
     private var closed = false
+    private var provider: UnitPreviewProvider? = null
 
     @BeforeTest
     fun setup() {
@@ -84,7 +94,10 @@ class BanUnitsUiTest {
         runCatching { stopKoin() }
         appKoin = startKoin { modules(module {
             single { Settings(enableAnimations = false) }
-            single<Game> { game }
+            single<Game> {
+                val previews = provider ?: return@single game
+                object : Game by game, UnitPreviewProvider by previews {}
+            }
         }) }.koin
         setI18nOverride(null)
     }
@@ -119,6 +132,120 @@ class BanUnitsUiTest {
     private fun ComposeUiTest.capture(fileName: String) {
         val output = File("build/reports/ban-units/$fileName.png").apply { parentFile.mkdirs() }
         ImageIO.write(onNodeWithTag("banUnitPanel").captureToImage().toAwtImage(), "png", output)
+    }
+
+    @Test
+    fun cardsShowIndividualImagesAndReuseResultsIncludingMissingTextures() =
+        runDesktopComposeUiTest(width = 1280, height = 820) {
+            val requested = mutableListOf<String>()
+            fun image(color: Color) = ImageBitmap(10, 10).also {
+                Canvas(it).drawRect(0f, 0f, 10f, 10f, Paint().apply { this.color = color })
+            }
+            provider = UnitPreviewProvider { batch, size ->
+                assertTrue(batch.size in 1..8)
+                assertEquals(96, size)
+                requested.addAll(batch.map { it.name })
+                batch.map {
+                    when (it.name) {
+                        "builder" -> image(Color.Red)
+                        "tank" -> image(Color.Blue)
+                        else -> null
+                    }
+                }
+            }
+            open()
+            fun center(id: String): Color {
+                val pixels = onNodeWithTag("banPreview-$id", useUnmergedTree = true).captureToImage().toPixelMap()
+                return pixels[pixels.width / 2, pixels.height / 2]
+            }
+            assertEquals(Color.Red, center("builder"))
+            assertEquals(Color.Blue, center("tank"))
+            onNodeWithTag("banPreview-scout", useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithTag("banUnit-scout").performClick().assertIsOn()
+            onNodeWithTag("banCategory-AIR").performClick()
+            onNodeWithTag("banCategory-all").performClick()
+            assertEquals(Color.Red, center("builder"))
+            assertEquals(1, requested.count { it == "builder" })
+            assertEquals(1, requested.count { it == "scout" })
+            onNodeWithTag("banPreviewLoading").assertDoesNotExist()
+        }
+
+    @Test
+    fun slowPreviewsRespectMotionSettingsAndDoNotBlockSelectionOrDismissal() =
+        runDesktopComposeUiTest(width = 1280, height = 820) {
+            val cancelled = CompletableDeferred<Unit>()
+            provider = UnitPreviewProvider { _, _ ->
+                try { awaitCancellation() } finally { cancelled.complete(Unit) }
+            }
+            open()
+            mainClock.autoAdvance = false
+            mainClock.advanceTimeBy(200)
+            val trace = onNodeWithTag("banPreviewLoading")
+            trace.assertIsDisplayed()
+            onNodeWithText("正在加载单位贴图…").assertIsDisplayed()
+            fun pixels() = trace.captureToImage().toAwtImage().let { it.getRGB(0, 0, it.width, it.height, null, 0, it.width) }
+            val still = pixels()
+            mainClock.advanceTimeBy(200)
+            assertContentEquals(still, pixels())
+            runOnIdle { appKoin.get<Settings>().setUiAnimationsEnabled(true) }
+            mainClock.advanceTimeBy(240)
+            val first = pixels()
+            mainClock.advanceTimeBy(500)
+            assertFalse(first.contentEquals(pixels()))
+            capture("loading")
+            onNodeWithTag("banUnitSearch").performTextInput("builder")
+            mainClock.advanceTimeBy(64)
+            onNodeWithTag("banUnit-builder").performClick()
+            mainClock.advanceTimeBy(64)
+            onNodeWithTag("banUnit-builder").assertIsOff()
+            onNodeWithContentDescription("关闭").performClick()
+            mainClock.advanceTimeBy(64)
+            assertTrue(cancelled.isCompleted)
+            mainClock.advanceTimeBy(320)
+            waitForIdle()
+            assertTrue(closed)
+            assertNull(applied)
+        }
+
+    @Test
+    fun stalledEngineFallsBackOnceAndLeavesControlsUsable() = runDesktopComposeUiTest(width = 1280, height = 820) {
+        var calls = 0
+        val cancelled = CompletableDeferred<Unit>()
+        provider = UnitPreviewProvider { _, _ ->
+            calls++
+            try { awaitCancellation() } finally { cancelled.complete(Unit) }
+        }
+        open()
+        // 桌面弹窗的业务超时不依赖动画时钟，等挂起的请求实际收到取消信号。
+        waitUntil(timeoutMillis = 6_000) { cancelled.isCompleted }
+        waitForIdle()
+        onNodeWithTag("banPreviewLoading").assertDoesNotExist()
+        onNodeWithTag("banCategory-AIR").performClick()
+        onNodeWithTag("banUnit-helicopter").performClick().assertIsOn()
+        onNodeWithTag("room-ban-confirm").performClick()
+        waitForIdle()
+        assertEquals(1, calls)
+        assertTrue(applied.orEmpty().contains(units[7]))
+    }
+
+    @Test
+    fun aLateBatchCannotReplaceTheNewSearchResults() = runDesktopComposeUiTest(width = 360, height = 640) {
+        val release = CompletableDeferred<Unit>()
+        val requested = mutableListOf<String>()
+        provider = UnitPreviewProvider { batch, _ ->
+            requested.addAll(batch.map { it.name })
+            release.await()
+            batch.map { ImageBitmap(10, 10) }
+        }
+        open()
+        assertFalse("heavyHover" in requested)
+        onNodeWithTag("banUnitSearch").performTextInput("heavyHover")
+        onNodeWithTag("banUnit-heavyHover").performClick().assertIsOn()
+        runOnIdle { release.complete(Unit) }
+        onNodeWithTag("banPreview-heavyHover", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithTag("banPreview-builder", useUnmergedTree = true).assertDoesNotExist()
+        onNodeWithTag("banPreviewLoading").assertDoesNotExist()
+        assertEquals(1, requested.count { it == "heavyHover" })
     }
 
     @Test

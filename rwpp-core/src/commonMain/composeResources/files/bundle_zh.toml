@@ -475,6 +475,7 @@ listDetectorKick = "一键踢出"
 listDetectorHostOnly = "仅房主可在等待室踢出仍在房内的探测器。"
 
 [multiplayer.room.unitPicker]
+loading = "正在加载单位贴图…"
 hint = "在房间选项中点击「应用」后，所有玩家都无法建造已选单位。"
 search = "搜索单位名称或 ID"
 clearSearch = "清空搜索"

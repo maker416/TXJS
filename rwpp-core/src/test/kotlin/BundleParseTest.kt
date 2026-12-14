@@ -30,7 +30,7 @@ class BundleParseTest {
     @Test
     fun unitPickerHasLabelsForAllMovementTypesAndActions() {
         val keys = MovementType.entries.map { it.name } + listOf(
-            "hint", "search", "clearSearch", "categories", "all", "selectedOnly", "selectAll", "selectMatches",
+            "hint", "loading", "search", "clearSearch", "categories", "all", "selectedOnly", "selectAll", "selectMatches",
             "deselect", "selected", "clear", "undo", "empty", "noMatches", "noSelection", "reset",
         )
         bundleNames.forEach { name ->

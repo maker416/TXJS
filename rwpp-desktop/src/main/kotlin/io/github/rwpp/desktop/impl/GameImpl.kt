@@ -9,8 +9,10 @@ package io.github.rwpp.desktop.impl
 
 import android.content.ServerContext
 import android.graphics.Point
+import androidx.compose.ui.graphics.ImageBitmap
 import com.corrodinggames.librocket.scripts.ScriptContext
 import com.corrodinggames.librocket.scripts.ScriptEngine
+import com.corrodinggames.rts.game.units.`as` as EngineUnitType
 import com.corrodinggames.rts.gameFramework.ac
 import com.corrodinggames.rts.gameFramework.l
 import com.corrodinggames.rts.gameFramework.n
@@ -62,10 +64,13 @@ import io.github.rwpp.game.map.scanReplayFiles
 import io.github.rwpp.game.map.scanSavedGameFiles
 import io.github.rwpp.game.map.browserCustomMapPaths
 import io.github.rwpp.game.mod.KeepConnectedReload
+import io.github.rwpp.game.mod.ModLoadSafety
 import io.github.rwpp.game.mod.ModManager
 import io.github.rwpp.game.mod.ModPlaytimeSnapshotCache
 import io.github.rwpp.game.mod.ModPlaytimeState
 import io.github.rwpp.game.ui.GUI
+import io.github.rwpp.game.units.UnitPreviewProvider
+import io.github.rwpp.game.units.UnitType
 import io.github.rwpp.game.world.World
 import io.github.rwpp.i18n.readI18n
 import io.github.rwpp.logger
@@ -76,9 +81,12 @@ import io.github.rwpp.ui.UI
 import io.github.rwpp.utils.Reflect
 import io.github.rwpp.widget.composeEngineLoadingMessage
 import io.github.rwpp.widget.loadingMessage
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import org.koin.core.annotation.Single
 import org.lwjgl.input.Cursor
@@ -91,7 +99,7 @@ import java.io.IOException
 import java.io.InputStream
 
 @Single(binds = [Game::class])
-class GameImpl : AbstractGame() {
+class GameImpl : AbstractGame(), UnitPreviewProvider {
     private var _missions: List<Mission>? = null
     private var _maps = mutableMapOf<MapType, List<GameMap>>()
     private var lastPlaytimeFrame: Int? = null
@@ -163,6 +171,36 @@ class GameImpl : AbstractGame() {
 
     override fun post(action: () -> Unit) {
         container.post(action)
+    }
+
+    override suspend fun loadUnitPreviews(units: List<UnitType>, maxSize: Int): List<ImageBitmap?> {
+        if (maxSize <= 0 || !desktopEngineLoaded) return List(units.size) { null }
+        val context = currentCoroutineContext()
+        // 每批只排一次游戏线程。原型、共享帧矩形和 Slick 纹理均不离开主 GL 上下文。
+        val frames = DesktopGameThreadDispatcher(::post, { Thread.currentThread() === gameThread }).run {
+            units.map { unit ->
+                if (!context.isActive || KeepConnectedReload.active || ModLoadSafety.loading ||
+                    GameStartSafety.requiresRestart || isGaming || GameEngine.B().bI
+                ) return@map null
+                try {
+                    captureDesktopUnitPreview(unit as? EngineUnitType ?: return@map null)
+                } catch (error: Exception) {
+                    logger.debug("Unable to read desktop unit preview", error)
+                    null
+                }
+            }
+        }
+        return withContext(Dispatchers.Default) {
+            frames.map { layers ->
+                ensureActive()
+                try {
+                    layers?.unitThumbnail(maxSize)
+                } catch (error: Exception) {
+                    logger.debug("Unable to compose desktop unit preview", error)
+                    null
+                }
+            }
+        }
     }
 
     override suspend fun loadSavedGame(map: GameMap) {

@@ -8,6 +8,10 @@
 package io.github.rwpp.ui
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -35,9 +39,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -46,6 +54,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -54,9 +64,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.rwpp.game.Game
 import io.github.rwpp.game.units.MovementType
+import io.github.rwpp.game.units.UnitPreviewProvider
 import io.github.rwpp.game.units.UnitType
 import io.github.rwpp.i18n.readI18n
 import io.github.rwpp.widget.*
+import kotlinx.coroutines.delay
 import my.nanihadesuka.compose.InternalLazyVerticalGridScrollbar
 import my.nanihadesuka.compose.ScrollbarSettings
 import org.koin.compose.koinInject
@@ -69,7 +81,10 @@ fun BanUnitViewDialog(
     onSelectedUnits: (List<UnitType>) -> Unit,
 ) = AnimatedAlertDialog(visible, onDismissRequest) { dismiss ->
     val game = koinInject<Game>()
-    val picker = remember(game) { BanUnitPicker(game.getAllUnitTypes(), lastSelectedUnits) }
+    val picker = remember(game) { BanUnitPicker(game.getAllUnitTypes(), lastSelectedUnits, game as? UnitPreviewProvider) }
+    if (LocalDialogInteractive.current && picker.previews != null) {
+        LaunchedEffect(picker) { picker.previews.load() }
+    }
     BanUnitPanel(picker, dismiss) {
         onSelectedUnits(picker.selection())
         dismiss()
@@ -83,7 +98,8 @@ private class UnitEntry(val source: UnitType) {
     val type = source.movementType
 }
 
-private class BanUnitPicker(units: List<UnitType>, initial: List<UnitType>) {
+private class BanUnitPicker(units: List<UnitType>, initial: List<UnitType>, provider: UnitPreviewProvider?) {
+    val previews = provider?.let(::BanUnitPreviews)
     val entries = units.map(::UnitEntry).distinctBy { it.id }
     val counts = entries.groupingBy { it.type }.eachCount()
     val categories = listOf(null) + counts.keys
@@ -151,8 +167,26 @@ private val ink: Color
 private val divider: Color
     @Composable get() = ink.copy(alpha = 0.09f)
 
+// 正常一两帧即可完成的请求无需闪烁加载提示。慢请求共用同一个绘制时钟。
+@Composable
+private fun showPreviewLoading(previews: BanUnitPreviews?): Boolean {
+    if (previews?.loading != true || !LocalDialogInteractive.current) return false
+    var show by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(140)
+        show = true
+    }
+    return show
+}
+
 @Composable
 private fun BanUnitPanel(picker: BanUnitPicker, dismiss: () -> Unit, confirm: () -> Unit) {
+    val loading = showPreviewLoading(picker.previews)
+    val phase = if (loading && uiAnimationsEnabled()) {
+        rememberInfiniteTransition(label = "Unit previews").animateFloat(
+            0f, 1f, infiniteRepeatable(tween(1450, easing = LinearEasing)), label = "Preview sweep",
+        )
+    } else null
     BoxWithConstraints {
         val focus = LocalFocusManager.current
         val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
@@ -175,8 +209,15 @@ private fun BanUnitPanel(picker: BanUnitPicker, dismiss: () -> Unit, confirm: ()
             border = BorderStroke(1.dp, ink.copy(alpha = 0.14f)),
         ) {
             Column(Modifier.pointerInput(focus) { detectTapGestures { focus.clearFocus() } }) {
-                PickerHeader(picker, narrow, short, tight, dismiss)
-                HorizontalDivider(color = divider)
+                PickerHeader(picker, narrow, short, tight, loading, dismiss)
+                Box(Modifier.fillMaxWidth().height(2.dp)) {
+                    if (loading) {
+                        val description = label("loading")
+                        Box(Modifier.testTag("banPreviewLoading").progressSemantics().semantics {
+                            contentDescription = description
+                        }) { ReloadTrace(accent, phase) }
+                    } else HorizontalDivider(color = divider)
+                }
                 Row(Modifier.weight(1f)) {
                     if (sidebar) {
                         CategoryRail(picker)
@@ -184,7 +225,7 @@ private fun BanUnitPanel(picker: BanUnitPicker, dismiss: () -> Unit, confirm: ()
                     }
                     Column(Modifier.weight(1f).fillMaxHeight()) {
                         ResultToolbar(picker, sidebar, narrow, short)
-                        UnitGrid(picker, short)
+                        UnitGrid(picker, short, phase)
                     }
                 }
                 HorizontalDivider(color = divider)
@@ -195,7 +236,9 @@ private fun BanUnitPanel(picker: BanUnitPicker, dismiss: () -> Unit, confirm: ()
 }
 
 @Composable
-private fun PickerHeader(picker: BanUnitPicker, narrow: Boolean, short: Boolean, tight: Boolean, dismiss: () -> Unit) {
+private fun PickerHeader(
+    picker: BanUnitPicker, narrow: Boolean, short: Boolean, tight: Boolean, loading: Boolean, dismiss: () -> Unit,
+) {
     val compact = narrow || short
     val singleRow = narrow && short
     @Composable
@@ -232,7 +275,10 @@ private fun PickerHeader(picker: BanUnitPicker, narrow: Boolean, short: Boolean,
                     },
                     color = ink, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
-                if (!compact) Text(label("hint"), style = MaterialTheme.typography.bodyMedium, color = ink.copy(0.68f))
+                if (!compact) Text(
+                    label(if (loading) "loading" else "hint"),
+                    style = MaterialTheme.typography.bodyMedium, color = if (loading) accent else ink.copy(0.68f),
+                )
             }
             if (narrow) SelectedFilter(picker) else UnitSearch(picker, Modifier.fillMaxWidth(0.36f))
             CloseButton()
@@ -449,7 +495,7 @@ private fun SelectionMark(state: ToggleableState, enabled: Boolean = true) {
 }
 
 @Composable
-private fun UnitGrid(picker: BanUnitPicker, short: Boolean) {
+private fun UnitGrid(picker: BanUnitPicker, short: Boolean, phase: State<Float>?) {
     val results = picker.results
     val grid = rememberLazyGridState()
     LaunchedEffect(picker.category, picker.query, picker.selectedOnly) { grid.scrollToItem(0) }
@@ -486,7 +532,7 @@ private fun UnitGrid(picker: BanUnitPicker, short: Boolean) {
             verticalArrangement = Arrangement.spacedBy(if (short) 8.dp else 10.dp),
         ) {
             items(results, key = { it.id }) { entry ->
-                UnitCard(entry, entry.id in picker.selected, short) { picker.toggle(entry.id) }
+                UnitCard(entry, entry.id in picker.selected, short, picker.previews, phase) { picker.toggle(entry.id) }
             }
         }
         if (grid.canScrollForward || grid.canScrollBackward) {
@@ -522,32 +568,22 @@ private fun unitGroupMotion(): Modifier {
 }
 
 @Composable
-private fun UnitCard(entry: UnitEntry, checked: Boolean, short: Boolean, onToggle: () -> Unit) {
+private fun UnitCard(
+    entry: UnitEntry, checked: Boolean, short: Boolean, previews: BanUnitPreviews?, phase: State<Float>?,
+    onToggle: () -> Unit,
+) {
     val shape = RoundedCornerShape(13.dp)
-    val tint = when (entry.type) {
-        MovementType.NONE, MovementType.BUILDING -> Color(0xFFB3BCCA)
-        MovementType.LAND -> Color(0xFFEDC487)
-        MovementType.AIR -> Color(0xFF92CFFF)
-        MovementType.WATER -> Color(0xFF74D8DA)
-        MovementType.HOVER -> Color(0xFFC6ACFA)
-        MovementType.OVER_CLIFF, MovementType.OVER_CLIFF_WATER -> Color(0xFFECA997)
-    }
-    val iconColor = if (ink.luminance() > 0.5f) tint else lerp(tint, ink, 0.62f)
     Row(
         Modifier.fillMaxWidth().heightIn(min = if (short) 62.dp else 74.dp)
             .clip(shape).background(if (checked) accent.copy(0.115f) else ink.copy(0.052f))
             .border(1.dp, if (checked) accent.copy(0.8f) else ink.copy(0.08f), shape)
             .testTag("banUnit-${entry.id}")
             .toggleable(checked, role = Role.Checkbox) { onToggle() }
-            .padding(horizontal = 13.dp, vertical = 9.dp),
+            .padding(start = 10.dp, end = 13.dp, top = 9.dp, bottom = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(11.dp),
     ) {
-        Icon(
-            BanUnitIcons.movement(entry.type), label(entry.type.name),
-            Modifier.size(36.dp).background(iconColor.copy(0.10f), RoundedCornerShape(10.dp)).padding(8.dp),
-            tint = iconColor,
-        )
+        UnitThumbnail(entry, short, previews, phase)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(
                 entry.title, style = MaterialTheme.typography.bodyLarge, color = if (checked) accent else ink,
@@ -559,6 +595,48 @@ private fun UnitCard(entry: UnitEntry, checked: Boolean, short: Boolean, onToggl
             )
         }
         SelectionMark(if (checked) ToggleableState.On else ToggleableState.Off)
+    }
+}
+
+@Composable
+private fun UnitThumbnail(entry: UnitEntry, short: Boolean, previews: BanUnitPreviews?, phase: State<Float>?) {
+    val result = previews?.preview(entry.id, entry.source)
+    val tint = when (entry.type) {
+        MovementType.NONE, MovementType.BUILDING -> Color(0xFFB3BCCA)
+        MovementType.LAND -> Color(0xFFEDC487)
+        MovementType.AIR -> Color(0xFF92CFFF)
+        MovementType.WATER -> Color(0xFF74D8DA)
+        MovementType.HOVER -> Color(0xFFC6ACFA)
+        MovementType.OVER_CLIFF, MovementType.OVER_CLIFF_WATER -> Color(0xFFECA997)
+    }
+    val color = if (ink.luminance() > 0.5f) tint else lerp(tint, ink, 0.62f)
+    val shape = RoundedCornerShape(11.dp)
+    Box(
+        Modifier.size(if (short) 42.dp else 50.dp).clip(shape)
+            .background(Brush.radialGradient(listOf(color.copy(0.22f), ink.copy(0.09f))))
+            .border(1.dp, ink.copy(0.06f), shape),
+        contentAlignment = Alignment.Center,
+    ) {
+        when {
+            result?.image != null -> Image(
+                bitmap = result.image, contentDescription = label(entry.type.name),
+                modifier = Modifier.fillMaxSize().padding(3.dp).testTag("banPreview-${entry.id}"),
+                filterQuality = FilterQuality.Low,
+            )
+            previews != null && result == null -> Box(Modifier.fillMaxSize().drawWithCache {
+                val clear = color.copy(0f)
+                val sheen = Brush.horizontalGradient(
+                    listOf(clear, color.copy(0.19f), clear), endX = size.width,
+                )
+                onDrawBehind {
+                    if (phase != null) translate(left = (phase.value * 2f - 1f) * size.width) {
+                        drawRect(sheen)
+                    }
+                    for (i in -1..1) drawCircle(color.copy(0.46f), 1.5.dp.toPx(), center + Offset(i * 6.dp.toPx(), 0f))
+                }
+            })
+            else -> Icon(BanUnitIcons.movement(entry.type), label(entry.type.name), Modifier.size(22.dp), color)
+        }
     }
 }
 

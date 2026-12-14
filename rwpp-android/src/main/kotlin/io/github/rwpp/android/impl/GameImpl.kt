@@ -9,6 +9,7 @@ package io.github.rwpp.android.impl
 
 import android.content.Context
 import android.content.Intent
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.Lifecycle
 import com.corrodinggames.rts.appFramework.LevelGroupSelectActivity
 import com.corrodinggames.rts.appFramework.LevelSelectActivity
@@ -34,6 +35,7 @@ import io.github.rwpp.game.mod.ModManager
 import io.github.rwpp.game.mod.ModPlaytimeSnapshotCache
 import io.github.rwpp.game.mod.ModPlaytimeState
 import io.github.rwpp.game.ui.GUI
+import io.github.rwpp.game.units.UnitPreviewProvider
 import io.github.rwpp.game.units.UnitType
 import io.github.rwpp.game.world.World
 import io.github.rwpp.i18n.readI18n
@@ -50,7 +52,7 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 @Single
-class GameImpl : Game, CoroutineScope {
+class GameImpl : Game, CoroutineScope, UnitPreviewProvider {
 
     private val joinController = BlockingJoinController()
     private var _missions: List<Mission>? = null
@@ -440,6 +442,19 @@ class GameImpl : Game, CoroutineScope {
     override fun getAllUnitTypes(): List<UnitType> {
         return com.corrodinggames.rts.game.units.cj.ae as ArrayList<UnitType>
     }
+
+    override suspend fun loadUnitPreviews(units: List<UnitType>, maxSize: Int): List<ImageBitmap?> =
+        withContext(Dispatchers.Default) {
+            units.map { unit ->
+                ensureActive()
+                try {
+                    readAndroidUnitPreview(unit, maxSize)
+                } catch (error: Exception) {
+                    logger.debug("Unable to read Android unit preview", error)
+                    null
+                }
+            }
+        }
 
     /** 原版初始化时保存的核心单位校验和；实时 ce.bt() 会受菜单地图水面影响。 */
     override fun getUnitsChecksum(): Int = GameEngine.t().r()
