@@ -276,7 +276,9 @@ class ModSyncAuthenticationTest {
         loopbackServer().use { old ->
             loopbackServer().use { selected ->
                 val manifest = """{"status":"ready","mods":[]}"""
+                old.enqueue(ok(caps))
                 old.enqueue(MockResponse().setResponseCode(404))
+                selected.enqueue(ok(caps))
                 selected.enqueue(ok(manifest))
                 selected.enqueue(ok("""{"peer_secret":"issued"}""").setResponseCode(201))
                 selected.enqueue(ok("""{"peers":[]}"""))
@@ -300,9 +302,11 @@ class ModSyncAuthenticationTest {
                     file.delete()
                 }
 
-                assertEquals(1, old.requestCount)
+                assertEquals(2, old.requestCount)
+                assertEquals("/api/v1/capabilities", old.takeRequest().path)
                 assertEquals("/api/v1/rooms/room", old.takeRequest().path)
-                assertEquals(5, selected.requestCount)
+                assertEquals(6, selected.requestCount)
+                assertEquals("/api/v1/capabilities", selected.takeRequest().path)
                 val requests = List(5) { assertNotNull(selected.takeRequest(2, TimeUnit.SECONDS)) }
                 assertEquals(listOf(
                     "/api/v1/rooms/room",
@@ -325,11 +329,12 @@ class ModSyncAuthenticationTest {
     @Test fun guestDiscoveryPreservesAnUnavailableMirrorError() = runBlocking {
         loopbackServer().use { old ->
             loopbackServer().use { unavailable ->
+                old.enqueue(ok(caps))
                 old.enqueue(MockResponse().setResponseCode(404))
                 unavailable.enqueue(MockResponse().setResponseCode(503))
                 val error = assertFailsWith<ModSyncException> { client(old, unavailable).locateManifest("room") }
                 assertEquals(503, error.statusCode)
-                assertEquals(1, old.requestCount)
+                assertEquals(2, old.requestCount)
                 assertEquals(1, unavailable.requestCount)
             }
         }
@@ -341,6 +346,7 @@ class ModSyncAuthenticationTest {
             assertNull(client.locateManifestForJoin(emptyList()))
             assertEquals(0, server.requestCount)
 
+            server.enqueue(MockResponse().setResponseCode(404)) // 老节点没有能力接口
             server.enqueue(MockResponse().setResponseCode(404))
             server.enqueue(MockResponse().setResponseCode(503))
             server.enqueue(ok("{"))
@@ -349,6 +355,7 @@ class ModSyncAuthenticationTest {
             val keys = listOf("missing", "unavailable", "malformed", "invalid-hash", "invalid-size")
 
             assertNull(client.locateManifestForJoin(keys))
+            assertEquals("/api/v1/capabilities", server.takeRequest().path)
             assertEquals(keys.map { "/api/v1/rooms/$it" }, List(keys.size) {
                 assertNotNull(server.takeRequest(2, TimeUnit.SECONDS)).path
             })
@@ -362,6 +369,7 @@ class ModSyncAuthenticationTest {
                     disconnected.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
                     unavailable.enqueue(MockResponse().setResponseCode(503))
                     val manifest = """{"status":"ready","mods":[]}"""
+                    healthy.enqueue(ok(caps))
                     healthy.enqueue(ok(manifest))
                     healthy.enqueue(ok(manifest))
                     val http = OkHttpClient.Builder().retryOnConnectionFailure(false).build()
@@ -374,7 +382,7 @@ class ModSyncAuthenticationTest {
                     assertEquals(located.manifest, located.client.fetchManifest(key))
                     assertEquals(1, disconnected.requestCount)
                     assertEquals(1, unavailable.requestCount)
-                    assertEquals(2, healthy.requestCount)
+                    assertEquals(3, healthy.requestCount)
                 }
             }
         }
@@ -389,7 +397,7 @@ class ModSyncAuthenticationTest {
 
                 assertNull(withTimeout(5_000) { client.locateManifestForJoin(listOf("room", "alternate")) })
 
-                assertEquals("/api/v1/rooms/room", assertNotNull(stalled.takeRequest(2, TimeUnit.SECONDS)).path)
+                assertEquals("/api/v1/capabilities", assertNotNull(stalled.takeRequest(2, TimeUnit.SECONDS)).path)
                 withTimeout(2_000) { callCanceled.await() }
                 assertEquals(1, stalled.requestCount)
                 assertEquals(0, other.requestCount)

@@ -192,8 +192,9 @@ object ModSyncController {
         return postJoinJob?.isActive == true
     }
 
-    /** 等待房主 preparing 的轮询次数上限（每次 2s，共约 60s）。 */
+    /** v2 允许等待大文件上传和异步校验；旧房间保持一分钟等待上限。 */
     private const val PREPARING_POLL_MAX = 30
+    private const val ORIGIN_POLL_MAX = 300
     private const val PREPARING_POLL_MS = 2_000L
     private const val HEARTBEAT_MS = 60_000L
     private const val PEER_POLL_MS = 1_000L
@@ -311,7 +312,7 @@ object ModSyncController {
         }
         preparedHostClient = client
         try {
-            client.prepareHostUpload()
+            client.prepareHostUpload(originOnly = true)
             currentCoroutineContext().ensureActive()
         } catch (error: Throwable) {
             if (preparedHostClient === client) preparedHostClient = null
@@ -392,7 +393,7 @@ object ModSyncController {
             val descriptors = prepared.map { it.descriptor }
             val totalBytes = descriptors.sumOf { it.payloadSize }
 
-            client.register(
+            client.shareMods(
                 RoomRegisterRequest(
                     key = key,
                     secret = secret,
@@ -400,47 +401,18 @@ object ModSyncController {
                     // 房主当前单位校验和：加入者重载后据此自查是否与房主一致（v2 进房后同步）
                     hostUnitsChecksum = appKoin.get<Game>().getUnitsChecksum().toLong(),
                     mods = descriptors.map { it.toSync() },
-                )
+                ),
+                prepared,
+                onRegistered = {
+                    startPeerPolling(key, secret, client)
+                    startHeartbeat(key, secret, client)
+                },
+                onProgress = { completed, bytes, stage ->
+                    publishHostState(HostSyncState.Preparing(completed, prepared.size, bytes, totalBytes, stage))
+                },
             )
-            // 注册成功后即轮询加入者进度（preparing 阶段也会有 waiting_host 上报）
-            startPeerPolling(key, secret, client)
-
-            val missing = client.checkFiles(key, secret, descriptors.map { it.normalizedSha256 }).toMutableSet()
-            logger.info("[MODSYNC-HOST] registered; server missing ${missing.size}/${descriptors.size} blob(s)")
-
-            var uploadedBytes = 0L
-            var doneCount = 0
-            prepared.forEach { payload ->
-                val descriptor = payload.descriptor
-                if (missing.remove(descriptor.normalizedSha256)) {
-                    var currentUploadedBytes = uploadedBytes
-                    var currentTransferStage: ModTransferStage? = null
-                    client.uploadFileWithStages(
-                        key, descriptor.normalizedSha256, secret, payload.file,
-                        onProgress = { progress ->
-                            currentUploadedBytes = uploadedBytes + (descriptor.payloadSize * progress).toLong()
-                            publishHostState(
-                                HostSyncState.Preparing(
-                                    doneCount, prepared.size, currentUploadedBytes, totalBytes, currentTransferStage,
-                                )
-                            )
-                        },
-                        onStage = { stage ->
-                            currentTransferStage = stage
-                            publishHostState(
-                                HostSyncState.Preparing(doneCount, prepared.size, currentUploadedBytes, totalBytes, stage)
-                            )
-                        },
-                    )
-                }
-                uploadedBytes += descriptor.payloadSize
-                doneCount++
-                publishHostState(HostSyncState.Preparing(doneCount, prepared.size, uploadedBytes, totalBytes))
-            }
-            client.markReady(key, secret)
             logger.info("[MODSYNC-HOST] sync room ready: key=$key, total=${totalBytes}B")
             publishHostState(HostSyncState.Ready)
-            startHeartbeat(key, secret, client)
         } catch (e: CancellationException) {
             throw e
         } catch (e: OutOfMemoryError) {
@@ -564,6 +536,13 @@ object ModSyncController {
     internal fun hostErrorText(error: Throwable): String = when {
         error is ModSyncException && error.statusCode == 401 -> readI18n("modSync.loginRequired")
         error is ModSyncException && error.statusCode == 403 -> readI18n("modSync.accountForbidden")
+        error is ModSyncException && error.statusCode == 507 ->
+            readI18n(if (error.scope == "rainyun") "modSync.originFull" else "modSync.storageFull")
+        error is ModSyncException && error.message == "origin_write_paused" -> readI18n("modSync.originPaused")
+        error is ModSyncException && error.message == "content_mismatch" -> readI18n("modSync.originMismatch")
+        error is ModSyncException && error.message == "manifest_changed" -> readI18n("modSync.manifestChanged")
+        error is ModSyncException && error.message in setOf("upload_missing", "origin_verification_timeout", "origin_upload_failed", "source_unavailable") ->
+            readI18n("modSync.originFailed")
         error is ModSyncException && error.message == "authenticated_upload_unavailable" -> readI18n("modSync.authServiceUnavailable")
         error is ModSyncException && error.message == "authenticated_upload_requires_https" -> readI18n("modSync.uploadRequiresSecureService")
         error is IOException && error !is ModSyncException -> readI18n("modSync.uploadServiceUnreachable")
@@ -614,19 +593,20 @@ object ModSyncController {
         if (keys.isEmpty()) return true
         preJoinJob = currentCoroutineContext().job
         try {
-            val located = newClient().locateManifestForJoin(keys)
+            val located = newClient().locateManifestForJoin(keys, networkKey = appKoin.get<AppContext>()::modSyncNetworkKey)
             currentCoroutineContext().ensureActive()
             val (found, usedKey) = located ?: return true
             val response = found.manifest
             val client = found.client
             if (!response.isReady && !response.isPreparing) return true
             val descriptors = response.mods.map { it.toNetwork() }
-            if (descriptors.isEmpty()) return true
+            // v2 在发布前不公开文件列表，空列表此时表示等待房主。
+            if (descriptors.isEmpty() && (response.isReady || response.manifestId == null)) return true
 
             // 本地启用集合已与清单完全一致：原版握手校验和本就能通过，无需带外同步与放行
             val cache = appKoin.get<NetworkModCache>()
             val manager = appKoin.get<ModManager>()
-            if (isEngineAlreadyExact(manager.getAllMods(), descriptors, cache)) {
+            if (response.isReady && isEngineAlreadyExact(manager.getAllMods(), descriptors, cache)) {
                 logger.info("[MODSYNC] local mods already exact match, plain join")
                 return true
             }
@@ -851,103 +831,66 @@ object ModSyncController {
             val client = ctx.client
             var response = ctx.manifest
 
-            // 房主仍在准备：房间内等待（可正常聊天），上报 waiting_host；
-            // 轮询中 404 说明房主已注销/离房，不得当作「无需同步」继续
-            var polls = 0
-            while (response.isPreparing) {
-                setInRoomPhase(SyncPeerPhase.WAITING_HOST)
-                reporter.report(
-                    SyncPeerUpsertRequest(
-                        displayName = reporter.displayName,
-                        phase = SyncPeerPhase.WAITING_HOST,
-                    ),
-                    force = true,
-                )
-                if (polls >= PREPARING_POLL_MAX) {
-                    failInRoom(ConnectionFailure(ConnectionFailureReason.PREPARING, stage))
-                    return
-                }
-                polls++
-                delay(PREPARING_POLL_MS)
-                val polled = client.fetchManifest(ctx.roomKey)
-                if (polled == null) {
-                    failInRoom(ConnectionFailure(ConnectionFailureReason.NO_ROOM, stage))
-                    return
-                }
-                response = polled
-            }
-            if (!response.isReady) {
-                failInRoom(ConnectionFailure(ConnectionFailureReason.SYNC_FAILED, stage))
-                return
-            }
-
-            val descriptors = response.mods.map { it.toNetwork() }
             val cache = appKoin.get<NetworkModCache>()
             val manager = appKoin.get<ModManager>()
-            val allMods = manager.getAllMods()
-            val localMatches = findMatchingModSyncKeys(allMods, descriptors, cache, ::logHashFailure)
-            val missing = descriptors.filter { it.cacheKey() !in localMatches }
-            logger.info("[MODSYNC] in-room sync: required=${descriptors.size}, missing=${missing.size}")
-
-            stage = ConnectionFailureStage.SYNC_DOWNLOAD
-            if (missing.isNotEmpty()) {
-                setInRoomPhase(SyncPeerPhase.DOWNLOADING)
-                setDownloadingTitle(missing)
-                val downloadingHeartbeat = SyncPeerUpsertRequest(
-                    displayName = reporter.displayName,
-                    phase = SyncPeerPhase.DOWNLOADING,
-                    currentModName = missing.first().name,
-                    currentBytes = 0L,
-                    currentTotal = missing.first().payloadSize,
-                    modIndex = 0,
-                    modCount = missing.size,
-                )
-                reporter.report(downloadingHeartbeat, force = true)
-                reporter.startPhaseHeartbeat(downloadingHeartbeat)
-                missing.forEachIndexed { index, descriptor ->
-                    lastSpeedSampleAt = 0L
-                    lastSpeedSampleBytes = 0L
-                    lastSpeedBps = 0L
+            var descriptors: List<NetworkModDescriptor>
+            var missing: List<NetworkModDescriptor>
+            var polls = 0
+            var changes = 0
+            while (true) {
+                stage = ConnectionFailureStage.SYNC_MANIFEST
+                // 房主仍在准备：房间内等待（可正常聊天），上报 waiting_host；
+                // 轮询中 404 说明房主已注销/离房，不得当作「无需同步」继续
+                while (response.isPreparing) {
+                    setInRoomPhase(SyncPeerPhase.WAITING_HOST)
                     reporter.report(
                         SyncPeerUpsertRequest(
                             displayName = reporter.displayName,
-                            phase = SyncPeerPhase.DOWNLOADING,
-                            currentModName = descriptor.name,
-                            currentBytes = 0L,
-                            currentTotal = descriptor.payloadSize,
-                            modIndex = index,
-                            modCount = missing.size,
+                            phase = SyncPeerPhase.WAITING_HOST,
                         ),
                         force = true,
                     )
-                    val staging = File.createTempFile("mod-download-", ".tmp", transferDirectory())
-                    try {
-                        client.downloadFileToWithStages(
-                            descriptor.normalizedSha256,
-                            descriptor.payloadSize,
-                            staging,
-                            ctx.roomKey,
-                            onProgress = { progress ->
-                                updateDownloadingProgress(descriptor, progress, missing.size, index + 1)
-                                val received = (descriptor.payloadSize * progress).toLong()
-                                reporter.report(
-                                    SyncPeerUpsertRequest(
-                                        displayName = reporter.displayName,
-                                        phase = SyncPeerPhase.DOWNLOADING,
-                                        currentModName = descriptor.name,
-                                        currentBytes = received,
-                                        currentTotal = descriptor.payloadSize,
-                                        modIndex = index,
-                                        modCount = missing.size,
-                                    ),
-                                )
-                            },
-                            onStage = ::updateInRoomTransferStage,
-                        )
-                        cache.storeVerified(descriptor, staging)
-                    } finally { staging.delete() }
-                    logger.info("[MODSYNC] mod cached OK: ${descriptor.name}")
+                    val pollLimit = if (response.manifestId == null) PREPARING_POLL_MAX else ORIGIN_POLL_MAX
+                    if (polls >= pollLimit) {
+                        failInRoom(ConnectionFailure(ConnectionFailureReason.PREPARING, stage))
+                        return
+                    }
+                    polls++
+                    delay(PREPARING_POLL_MS)
+                    val polled = client.fetchManifest(ctx.roomKey)
+                    if (polled == null) {
+                        failInRoom(ConnectionFailure(ConnectionFailureReason.NO_ROOM, stage))
+                        return
+                    }
+                    response = polled
                 }
+                if (!response.isReady) {
+                    failInRoom(ConnectionFailure(ConnectionFailureReason.SYNC_FAILED, stage))
+                    return
+                }
+                descriptors = response.mods.map { it.toNetwork() }
+                val matches = findMatchingModSyncKeys(manager.getAllMods(), descriptors, cache, ::logHashFailure)
+                missing = descriptors.filter { it.cacheKey() !in matches }
+                logger.info("[MODSYNC] in-room sync: required=${descriptors.size}, missing=${missing.size}")
+                stage = ConnectionFailureStage.SYNC_DOWNLOAD
+                var stalePlan = false
+                try {
+                    if (missing.isNotEmpty()) downloadMissing(ctx, response, missing, cache)
+                } catch (e: ModSyncException) {
+                    if (response.manifestId == null || e.statusCode != 409 ||
+                        e.message !in setOf("manifest_changed", "files_not_ready")) throw e
+                    stalePlan = true
+                }
+                if (response.manifestId == null) break
+                // 下载过程中版本可能改变。只有复核同一份 ready 清单后，才允许重载引擎。
+                val latest = client.fetchManifest(ctx.roomKey)
+                if (latest == null) {
+                    failInRoom(ConnectionFailure(ConnectionFailureReason.NO_ROOM, ConnectionFailureStage.SYNC_MANIFEST))
+                    return
+                }
+                if (!stalePlan && response == latest) break
+                if (++changes > 3) throw ModSyncException("manifest_changed", 409)
+                response = latest
             }
 
             // 启用 + 重载（保连接重载：引擎线程与网络保活保持运行，连接不断、聊天可用）
@@ -1376,8 +1319,12 @@ object ModSyncController {
     }
 
     private fun updateInRoomTransferStage(stage: ModTransferStage) {
+        val epoch = receivingEpoch.get()
         scope.launch(Dispatchers.Main.immediate) {
-            if (inRoomSyncPhase == SyncPeerPhase.DOWNLOADING) inRoomTransferStage = stage
+            if (epoch == receivingEpoch.get() && inRoomSyncPhase == SyncPeerPhase.DOWNLOADING) {
+                inRoomTransferStage = stage
+                UI.receivingModSpeedBps = 0L
+            }
         }
     }
 
@@ -1385,6 +1332,52 @@ object ModSyncController {
         val generation = hostGeneration.get()
         scope.launch(Dispatchers.Main.immediate) {
             if (hostGeneration.get() == generation && (client == null || hostClient === client)) hostSyncState = state
+        }
+    }
+
+    private suspend fun downloadMissing(
+        ctx: PostJoinContext,
+        manifest: RoomManifestResponse,
+        missing: List<NetworkModDescriptor>,
+        cache: NetworkModCache,
+    ) {
+        setInRoomPhase(SyncPeerPhase.DOWNLOADING)
+        setDownloadingTitle(missing)
+        val reporter = ctx.reporter
+        val initial = SyncPeerUpsertRequest(
+            displayName = reporter.displayName,
+            phase = SyncPeerPhase.DOWNLOADING,
+            currentModName = missing.first().name,
+            currentTotal = missing.first().payloadSize,
+            modCount = missing.size,
+        )
+        reporter.report(initial, force = true)
+        reporter.startPhaseHeartbeat(initial)
+        var active: NetworkModDescriptor? = null
+        var activeStage: ModTransferStage? = null
+        ctx.client.downloadMods(
+            ctx.roomKey, manifest, missing, transferDirectory(),
+            store = { descriptor, file -> cache.storeVerified(descriptor, file) },
+        ) { descriptor, done, progress, stage ->
+            val changed = active != descriptor
+            if (changed || stage != activeStage) {
+                active = descriptor
+                lastSpeedSampleAt = 0L
+                lastSpeedSampleBytes = 0L
+                lastSpeedBps = 0L
+                lastUiProgressAt = 0L
+            }
+            if (stage != null && stage != activeStage) {
+                activeStage = stage
+                updateInRoomTransferStage(stage)
+            }
+            updateDownloadingProgress(descriptor, progress, missing.size, done + 1)
+            reporter.report(initial.copy(
+                currentModName = descriptor.name,
+                currentBytes = (descriptor.payloadSize * progress).toLong(),
+                currentTotal = descriptor.payloadSize,
+                modIndex = done,
+            ), force = changed)
         }
     }
 

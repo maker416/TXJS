@@ -10,6 +10,8 @@ import io.github.rwpp.io.HashUtils
 import io.github.rwpp.io.zipFolderToByte
 import io.github.rwpp.net.sync.ModSyncCredentials
 import io.github.rwpp.net.sync.ModSyncClient
+import io.github.rwpp.net.sync.RoomRegisterRequest
+import io.github.rwpp.net.sync.toSync
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import java.io.File
@@ -87,6 +89,88 @@ class ModTransferMemoryTest {
             http.dispatcher.executorService.shutdown()
             http.connectionPool.evictAll()
             root.deleteRecursively()
+        }
+    }
+
+    @Test fun v2StreamsAFileLargerThanTheHeapThroughBothRoles() = runBlocking {
+        val dir = Files.createTempDirectory("mod-v2-memory").toFile()
+        val source = File(dir, "source")
+        val block = ByteArray(64 * 1024) { it.toByte() }
+        source.outputStream().use { output -> repeat(1600) { output.write(block) } }
+        val size = source.length()
+        val hash = HashUtils.sha256(source)
+        val descriptor = NetworkModDescriptor("large", size, hash)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val base = "http://127.0.0.1:${server.address.port}"
+        val path = "/api/v2/mod-sync/rooms/demo"
+        fun respond(endpoint: String, body: String) {
+            server.createContext(endpoint) { exchange ->
+                exchange.requestBody.close()
+                val bytes = body.toByteArray()
+                exchange.sendResponseHeaders(200, bytes.size.toLong())
+                exchange.responseBody.use { it.write(bytes) }
+            }
+        }
+        respond("/api/v1/capabilities", """{"protocol_version":2,"upload_auth_required":true,"upload_enabled":true,"mod_sync":{"api_versions":[2]}}""")
+        respond("$path/manifest", """{"manifest_id":"v","can_publish":false,"files":[{"sha256":"$hash","origin_status":"missing"}],"retry_after_ms":10}""")
+        respond("$path/upload-plan", """{"manifest_id":"v","items":[{"sha256":"$hash","action":"upload","upload_id":"t","target":{"role":"origin","method":"PUT","url":"$base/put","headers":{"Content-Length":"$size"}}}]}""")
+        val received = File(dir, "origin")
+        server.createContext("/put") { exchange ->
+            exchange.requestBody.use { input -> received.outputStream().use { input.copyTo(it) } }
+            exchange.sendResponseHeaders(200, -1)
+            exchange.close()
+        }
+        respond("/api/v2/mod-sync/uploads/t/complete", """{"sha256":"$hash","origin_status":"available"}""")
+        respond("$path/sync", """{"manifest_id":"v","can_publish":true,"files":[{"sha256":"$hash","origin_status":"available"}]}""")
+        respond("$path/publish", """{"manifest_id":"v","room_status":"ready"}""")
+        respond(path, """{"manifest_id":"v","room_status":"ready","mods":[{"name":"large","size":$size,"sha256":"$hash"}]}""")
+        val splitAt = size / 2 + 37
+        val resumedAt = AtomicLong(-1)
+        respond("$path/download-plan", """{"manifest_id":"v","items":[{"sha256":"$hash","size":$size,"transfer_id":"t","sources":[
+            {"role":"cache","method":"GET","route_id":"mem","source_id":"s","url":"$base/get"},
+            {"role":"origin","method":"GET","route_id":"ros","source_id":"o","url":"$base/resume"}
+        ]}]}""")
+        server.createContext("/get") { exchange ->
+            // A clean EOF on a chunked response still means the file stopped early.
+            exchange.sendResponseHeaders(200, 0)
+            exchange.responseBody.use { output ->
+                received.inputStream().use { input ->
+                    var left = splitAt
+                    val buffer = ByteArray(64 * 1024)
+                    while (left > 0) {
+                        val n = input.read(buffer, 0, minOf(left, buffer.size.toLong()).toInt())
+                        check(n > 0)
+                        output.write(buffer, 0, n)
+                        left -= n
+                    }
+                }
+            }
+        }
+        server.createContext("/resume") { exchange ->
+            if (exchange.requestHeaders.getFirst("Range") != "bytes=$splitAt-") {
+                exchange.sendResponseHeaders(416, -1)
+                exchange.close()
+                return@createContext
+            }
+            resumedAt.set(splitAt)
+            exchange.responseHeaders.add("Content-Range", "bytes $splitAt-${size - 1}/$size")
+            exchange.sendResponseHeaders(206, size - splitAt)
+            exchange.responseBody.use { output -> received.inputStream().use { it.skipNBytes(splitAt); it.copyTo(output) } }
+        }
+        server.start()
+        val http = OkHttpClient()
+        try {
+            val client = ModSyncClient(listOf(base), http, ModSyncCredentials("app", "token"))
+            client.shareMods(RoomRegisterRequest("demo", "secret", "1.15", listOf(descriptor.toSync())), listOf(ModPayload(descriptor, source)))
+            val found = assertNotNull(client.locateManifest("demo"))
+            val result = found.client.downloadFileToWithStages(hash, size, File(dir, "download"), "demo")
+            assertEquals(splitAt, resumedAt.get())
+            assertEquals(hash, HashUtils.sha256(result))
+        } finally {
+            server.stop(0)
+            http.dispatcher.executorService.shutdown()
+            http.connectionPool.evictAll()
+            dir.deleteRecursively()
         }
     }
 

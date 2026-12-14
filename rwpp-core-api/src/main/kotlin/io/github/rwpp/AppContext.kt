@@ -28,6 +28,14 @@ interface AppContext : KoinComponent {
         } == true
     }.getOrDefault(true)
 
+    /** 仅用于本机下载线路缓存。桌面网卡或地址变化后，下一份文件重新试连。 */
+    fun modSyncNetworkKey(): Long = runCatching {
+        java.net.NetworkInterface.getNetworkInterfaces()?.asSequence().orEmpty()
+            .filter { it.isUp && !it.isLoopback }
+            .flatMap { network -> network.inetAddresses.asSequence().map { network.index to it } }
+            .toSet().hashCode().toLong()
+    }.getOrDefault(0L)
+
     /** Android 长期锁屏联机的电池优化状态；其它平台默认无需设置。 */
     fun isBackgroundNetworkUnrestricted(): Boolean = true
 

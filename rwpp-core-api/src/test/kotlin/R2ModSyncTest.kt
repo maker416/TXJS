@@ -318,6 +318,29 @@ class R2ModSyncTest {
         } } }
     }
 
+    @Test fun slowLegacyR2ResumesFromRainyunEvenDuringBlockedRead() = runBlocking {
+        loopbackServer().use { relay -> loopbackServer().use { storage ->
+            val expected = MessageDigest.getInstance("SHA-256").digest("abcdefgh".toByteArray()).joinToString("") { "%02x".format(it) }
+            relay.enqueue(MockResponse().setBody(
+                """{"primary":{"provider":"r2","url":"${storage.localUrl("/r2")}"},"fallback":{"provider":"rainyun","url":"${storage.localUrl("/ros")}"}}"""
+            ))
+            storage.enqueue(MockResponse().setBody("abcdefgh").throttleBody(1, 6, TimeUnit.SECONDS))
+            storage.enqueue(MockResponse().setResponseCode(206).setHeader("Content-Range", "bytes 2-7/8").setBody("cdefgh"))
+            val file = File.createTempFile("legacy-slow-r2-", ".tmp")
+            val stages = mutableListOf<ModTransferStage>()
+            try {
+                val client = ModSyncClient(listOf(relay.localUrl("/")), OkHttpClient())
+                kotlinx.coroutines.withTimeout(14_000) {
+                    client.downloadFileToWithStages(expected, 8, file, "room", onStage = stages::add)
+                }
+                assertEquals("abcdefgh", file.readText())
+                assertEquals(ModTransferStage.SLOW_R2_TO_RAINYUN, stages.last())
+                assertEquals("/r2", storage.takeRequest().path)
+                assertEquals("bytes=2-", storage.takeRequest().getHeader("Range"))
+            } finally { file.delete() }
+        } }
+    }
+
     @Test fun downloadFallsBackFromUnauthorizedR2ToRainyun() = runBlocking {
         loopbackServer().use { relay -> loopbackServer().use { r2 -> loopbackServer().use { rainyun ->
             val bytes = "verified mod bytes".toByteArray()

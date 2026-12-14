@@ -25,19 +25,20 @@ import kotlin.coroutines.resumeWithException
  * 请求与正文消费共用取消句柄，离开 [block] 时关闭响应并释放句柄。
  * 调用方在 IO 上执行；取消必须在 Job 开始取消时触发，不能等阻塞请求结束。
  */
-@OptIn(InternalCoroutinesApi::class)
 internal suspend inline fun <T> OkHttpClient.useCancellable(
     request: Request,
     block: (Response) -> T,
-): T {
+): T = newCall(request).useCancellable(block)
+
+@OptIn(InternalCoroutinesApi::class)
+internal suspend inline fun <T> Call.useCancellable(block: (Response) -> T): T {
     val context = currentCoroutineContext()
-    val call = newCall(request)
     val cancelHandle = context.job.invokeOnCompletion(onCancelling = true, invokeImmediately = true) { cause ->
-        if (cause != null) call.cancel()
+        if (cause != null) cancel()
     }
     try {
         context.ensureActive()
-        return call.execute().use { response ->
+        return execute().use { response ->
             context.ensureActive()
             val result = block(response)
             context.ensureActive()

@@ -2940,6 +2940,7 @@ private fun ModSyncHostStatusBar(
             val key = when (state.transferStage) {
                 ModTransferStage.UPLOADING_RAINYUN -> "modSync.statusUploadingRainyun"
                 ModTransferStage.SYNCING_R2 -> "modSync.statusSyncingR2"
+                ModTransferStage.VERIFYING_ORIGIN -> "modSync.statusVerifyingOrigin"
                 else -> "modSync.statusUploading"
             }
             readI18n(
@@ -3012,6 +3013,14 @@ private fun RoomSelfSyncBar(compact: Boolean, modifier: Modifier = Modifier) {
     val isApplying = phase == SyncPeerPhase.APPLYING
     val applyProgress = if (isApplying) parseEngineLoadProgress(loadingMessage) else null
     val phaseLabel = when {
+        isDownloading && ModSyncController.inRoomTransferStage == ModTransferStage.WAITING_NETWORK ->
+            readI18n("modSync.phaseWaitingNetwork", I18nType.RWPP)
+        isDownloading && ModSyncController.inRoomTransferStage == ModTransferStage.RESUMING_R2 ->
+            readI18n("modSync.phaseResumingR2", I18nType.RWPP)
+        isDownloading && ModSyncController.inRoomTransferStage == ModTransferStage.RESUMING_RAINYUN ->
+            readI18n("modSync.phaseResumingRainyun", I18nType.RWPP)
+        isDownloading && ModSyncController.inRoomTransferStage == ModTransferStage.SLOW_R2_TO_RAINYUN ->
+            readI18n("modSync.phaseSlowR2Rainyun", I18nType.RWPP)
         isDownloading && ModSyncController.inRoomTransferStage == ModTransferStage.FALLING_BACK_TO_RAINYUN ->
             readI18n("modSync.phaseFallbackRainyun", I18nType.RWPP)
         isDownloading && ModSyncController.inRoomTransferStage == ModTransferStage.DOWNLOADING_RAINYUN ->

@@ -142,6 +142,24 @@ tasks.kotlinSourcesJar {
 
 tasks.test { exclude("**/ModLoadSafety*ProcessTest.class") }
 
+// Explicit invocation only. Normal builds and unit tests must never contact a live relay.
+tasks.register<JavaExec>("modSyncSmoke") {
+    group = "verification"
+    description = "Check the mod sync node (default read-only; explicit upload or transfer scenarios)"
+    maxHeapSize = "96m"
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass.set("io.github.rwpp.net.sync.ModSyncSmoke")
+}
+
+// Only loopback fixtures. The restart case runs two isolated client JVMs against the same directory.
+tasks.register<JavaExec>("modSyncResilienceCheck") {
+    group = "verification"
+    description = "Verify offline recovery, process restart and concurrent dual-source mod downloads locally"
+    maxHeapSize = "96m"
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass.set("io.github.rwpp.net.sync.ModSyncResilienceCheck")
+}
+
 val resourceLoadSafetyTest by tasks.registering(Test::class) {
     description = "Verify irreversible resource failures in isolated JVMs"
     group = "verification"

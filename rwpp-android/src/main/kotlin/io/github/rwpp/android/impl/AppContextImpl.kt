@@ -51,6 +51,11 @@ class AppContextImpl : BaseAppContextImpl() {
         manager.getNetworkCapabilities(network)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
     }.getOrDefault(true)
 
+    override fun modSyncNetworkKey(): Long = runCatching {
+        val manager = get<Context>().getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        manager.activeNetwork?.networkHandle ?: 0L
+    }.getOrDefault(0L)
+
     override fun isBackgroundNetworkUnrestricted(): Boolean {
         val context = get<Context>().applicationContext
         return (context.getSystemService(Context.POWER_SERVICE) as PowerManager)

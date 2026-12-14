@@ -22,6 +22,7 @@ internal data class ModSyncCapabilities(
     @SerialName("upload_enabled") val uploadEnabled: Boolean = false,
     @SerialName("r2_direct_upload") val r2DirectUpload: Boolean = false,
     @SerialName("rainyun_direct_upload") val rainyunDirectUpload: Boolean = false,
+    @SerialName("mod_sync") val modSync: SyncCapabilities? = null,
 )
 
 @Serializable
@@ -93,7 +94,12 @@ enum class ModTransferStage {
     UPLOADING_R2,
     UPLOADING_RAINYUN,
     SYNCING_R2,
+    VERIFYING_ORIGIN,
     DOWNLOADING_R2,
     FALLING_BACK_TO_RAINYUN,
     DOWNLOADING_RAINYUN,
+    WAITING_NETWORK,
+    RESUMING_R2,
+    RESUMING_RAINYUN,
+    SLOW_R2_TO_RAINYUN,
 }

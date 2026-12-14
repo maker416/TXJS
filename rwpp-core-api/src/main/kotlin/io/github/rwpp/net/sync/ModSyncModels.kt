@@ -60,6 +60,7 @@ data class RoomManifestResponse(
     val mods: List<SyncModDescriptor>,
     /** 房主全部启用单位的校验和（注册时上报，可空表示旧版房主未上报）。 */
     @SerialName("host_units_checksum") val hostUnitsChecksum: Long? = null,
+    @SerialName("manifest_id") val manifestId: String? = null,
 ) {
     /** 房主已完成全部模组上传，可直接开始 diff/下载。 */
     val isReady: Boolean get() = status == SyncStatus.READY
@@ -90,6 +91,9 @@ data class FilesCheckResponse(
 @Serializable
 data class ErrorResponse(
     val error: String = "",
+    val code: String = "",
+    val scope: String = "",
+    @SerialName("retry_after_ms") val retryAfterMs: Long? = null,
 )
 
 /** 房间同步状态枚举值（与 Go 服务端字符串对齐）。 */
