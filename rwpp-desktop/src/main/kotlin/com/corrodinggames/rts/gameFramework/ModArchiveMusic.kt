@@ -37,6 +37,7 @@ internal fun <T> am.unlinkMusicArchives(matches: (String) -> Boolean, unlink: ()
         l = resume != null
         B = false
         C = false
+        D = 0f // 原版更新音量时仍会用淡出进度计算当前音量，取消切歌时一并归零
         q = 0f
     }
     unlink()

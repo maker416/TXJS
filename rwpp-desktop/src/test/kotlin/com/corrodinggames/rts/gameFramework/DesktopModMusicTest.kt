@@ -93,6 +93,7 @@ class DesktopModMusicTest {
         if (previous) {
             music.B = true
             music.C = true
+            music.D = 0.75f
         } else {
             music.l = true
             music.m = name
@@ -123,6 +124,7 @@ class DesktopModMusicTest {
         assertEquals(original.path, music.m)
         assertEquals(original.path, (music.k as Player).assignedTrack)
         assertTrue(music.l && music.o)
+        assertEquals(0f, music.D, "恢复上一首时应清除淡出进度，避免音量被压到零")
         assertFalse(music.n || music.B || music.C)
     }
 
@@ -133,6 +135,7 @@ class DesktopModMusicTest {
         assertTrue(fading.released)
         assertTrue(current.playing)
         assertTrue(music.C && music.l)
+        assertEquals(0.75f, music.D, "仅卸载旧曲目时保留当前曲目的淡入进度")
         assertFalse(music.B)
         assertEquals(original.path, music.m)
     }
