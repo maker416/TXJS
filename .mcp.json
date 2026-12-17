@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "github-mcp-server": {
+      "type": "http",
+      "url": "https://api.githubcopilot.com/mcp",
+      "headers": {
+        "X-MCP-Features": "remote_mcp_ui_apps,mcp_apps_disable_form_deferral",
+        "X-MCP-Tools": "get_file_contents,search_code,get_copilot_space,list_copilot_spaces,web_search,search_users,search_repositories,list_branches,list_commits,get_commit,issue_read,list_issues,search_issues,pull_request_read,list_pull_requests,actions_list,actions_get,get_job_logs,list_workflow_runs,get_workflow_run_logs,get_workflow"
+      }
+    }
+  }
+}
