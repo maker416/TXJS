@@ -170,7 +170,7 @@ class MainMenuThemeTest {
                         .use { it.readBytes() }
                     server.enqueue(MockResponse().setBody(catalog))
                     server.enqueue(MockResponse().setBody(Buffer().write(archive)))
-                    runBlocking { OfficialShopArt.refresh() }
+                    runBlocking { OfficialShopArt.ensureRelease(OfficialShopSession.catalog(platform).release, platform) }
                     assertEquals("1", OfficialShopArt.theme?.spec?.theme?.version)
                     waitUntil(timeoutMillis = 10_000) { containsColor(avatar.captureToImage().toAwtImage(), frameColor) }
 

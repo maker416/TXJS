@@ -16,6 +16,7 @@ import io.github.rwpp.config.resolveAccountAppKey
 import io.github.rwpp.config.resolveOpenPlatformUrl
 import io.github.rwpp.net.Net
 import io.github.rwpp.net.shop.*
+import io.github.rwpp.theme.OfficialShopArt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -70,6 +71,7 @@ internal object OfficialShopSession {
             val result = fetch(client(identity.platform), identity)
             identity.ensureCurrent()
             saved = SavedWardrobe(identity.session.epoch, identity.platform, result)
+            OfficialShopArt.requestMissing(identity.platform, result.equipped)
         }
     }
 

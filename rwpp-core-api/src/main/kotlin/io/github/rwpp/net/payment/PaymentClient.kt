@@ -19,7 +19,8 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.RequestBody
+import okio.BufferedSink
 import java.io.IOException
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
@@ -85,7 +86,14 @@ internal class PaymentTransport(baseUrl: String, http: OkHttpClient) {
             }.build()
             val builder = Request.Builder().url(url).header("Accept", "application/json")
                 .header("X-App-Key", appKey).header("Authorization", "Bearer $token")
-            if (body != null) builder.post(body.toString().toRequestBody(JSON_TYPE))
+            // 支付写请求可能已到达服务端。断线后只允许查原单，不让 OkHttp 重放密码或票据。
+            if (body != null) builder.post(object : RequestBody() {
+                private val bytes = body.toString().encodeToByteArray()
+                override fun contentType() = JSON_TYPE
+                override fun contentLength() = bytes.size.toLong()
+                override fun isOneShot() = true
+                override fun writeTo(sink: BufferedSink) { sink.write(bytes) }
+            })
             client.useCancellable(builder.build()) { response ->
                 val content = response.body ?: throw PaymentApiException("payment_invalid_response")
                 if (content.contentLength() > MAX_BYTES) throw PaymentApiException("payment_invalid_response")

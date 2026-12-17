@@ -21,6 +21,7 @@ import io.github.rwpp.logger
 import io.github.rwpp.net.Net
 import io.github.rwpp.net.account.AccountUser
 import io.github.rwpp.net.payment.PaymentApiException
+import io.github.rwpp.net.shop.ShopItem
 import io.github.rwpp.ui.PaymentDialog
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.resetMain
@@ -31,6 +32,7 @@ import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.mockwebserver.SocketPolicy
 import org.koin.compose.KoinContext
 import org.koin.core.context.startKoin
 import org.koin.core.context.stopKoin
@@ -48,7 +50,11 @@ import kotlin.test.*
 @OptIn(ExperimentalTestApi::class, ExperimentalCoroutinesApi::class)
 class PaymentUiTest {
     private val id = "11111111-2222-3333-4444-555555555555"
-    private val appId = "22222222-2222-2222-2222-222222222222"
+    @Volatile private var appId = "22222222-2222-2222-2222-222222222222"
+    @Volatile private var loseConfirmation = false
+    @Volatile private var unavailable = false
+    @Volatile private var failFirstPoll = false
+    @Volatile private var failFirstEquip = false
     private lateinit var server: MockWebServer
     private var oldPlatformUrl: String? = null
     private val captured = CopyOnWriteArrayList<Pair<String, String>>()
@@ -74,9 +80,23 @@ class PaymentUiTest {
                     path.endsWith("/payment-password/setup") -> { passwordSet = true; """{"ok":true}""" }
                     path == "/api/v1/payment-authorizations" ->
                         """{"ticket":"${"a".repeat(64)}","expires_at":${System.currentTimeMillis() / 1000 + 60}}"""
+                    path == "/api/v1/shop/equipment" -> {
+                        if (failFirstEquip) {
+                            failFirstEquip = false
+                            return MockResponse().setResponseCode(503)
+                        }
+                        """{"data":{"owned":["blue"],"equipped":{"room.player.frame":"blue"}}}"""
+                    }
                     path.startsWith("/api/v1/client/payments/") -> {
                         if (holdOrder) { entered.countDown(); release.await(8, TimeUnit.SECONDS) }
-                        if (path.endsWith("/confirm")) paid = true
+                        if (path.endsWith("/confirm")) {
+                            paid = true
+                            if (loseConfirmation) return MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
+                            if (unavailable) return MockResponse().setResponseCode(503).setBody("""{"code":"uas_unavailable"}""")
+                        } else if (paid && failFirstPoll) {
+                            failFirstPoll = false
+                            return MockResponse().setResponseCode(502)
+                        }
                         """{"code":"ok","data":{"id":"$id","app_id":"$appId","app_name":"测试收款应用","subject":"测试道具","payer_account_id":"123","point_type_id":1,"points":100,"status":"${if (paid) "succeeded" else "pending"}","expires_at":1900000000}}"""
                     }
                     else -> return MockResponse().setResponseCode(404)
@@ -149,6 +169,66 @@ class PaymentUiTest {
         assertEquals(1, captured.count { it.first.endsWith("/confirm") })
         assertTrue(captured.first { it.first.endsWith("/confirm") }.second.contains("ticket"))
         assertFalse(captured.first { it.first.endsWith("/confirm") }.second.contains("001234"))
+        onNodeWithText("立即穿戴").assertDoesNotExist()
+    }
+
+    @Test fun lostConfirmationOnlyReadsTheOriginalOrderAndOffersExplicitEquip() = checkShopRecovery(disconnect = true)
+
+    @Test fun unavailableConfirmationAndTransientPollRecoverWithoutAnotherPayment() = checkShopRecovery(disconnect = false)
+
+    private fun openShopOrder() {
+        PaymentController.openShop(id, "http://127.0.0.1:${server.port}",
+            ShopItem("blue", "room.player.frame", "测试道具", 100, true, "/api/v1/shop/items/blue/thumbnail"))
+    }
+
+    @Test fun retryingEquipOfPaidOrderNeverRepeatsPayment() = runDesktopComposeUiTest(width = 760, height = 900) {
+        appId = "rwjs-official-shop"
+        paid = true
+        failFirstEquip = true
+        setContent { KoinContext(appKoin) { MaterialTheme { PaymentDialog {} } } }
+        runOnIdle { openShopOrder() }
+        waitUntil(timeoutMillis = 10000) { onAllNodesWithText("立即穿戴").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithText("立即穿戴").performClick()
+        waitUntil(timeoutMillis = 5000) { onAllNodesWithText("无需再次购买", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithText("支付成功，积分已扣除。").assertExists()
+        onNodeWithText("立即穿戴").performClick()
+        waitUntil(timeoutMillis = 5000) { onAllNodesWithText("已装备").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithText("无需再次购买", substring = true).assertDoesNotExist()
+        assertEquals(2, captured.count { it.first.endsWith("/equipment") })
+        assertTrue(captured.none { it.first.endsWith("/confirm") || it.first.endsWith("/payment-authorizations") ||
+            it.first.endsWith("/payment-password") || it.first.endsWith("/orders") })
+    }
+
+    private fun checkShopRecovery(disconnect: Boolean) = runDesktopComposeUiTest(width = 760, height = 900) {
+        appId = "rwjs-official-shop"
+        passwordSet = true
+        loseConfirmation = disconnect
+        unavailable = !disconnect
+        failFirstPoll = !disconnect
+        setContent { KoinContext(appKoin) { MaterialTheme { PaymentDialog {} } } }
+        runOnIdle { openShopOrder() }
+        waitUntil(timeoutMillis = 10000) { onAllNodesWithContentDescription("六位数字支付密码").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithContentDescription("六位数字支付密码").performTextInput("001234")
+        onNodeWithText("确认支付").performClick()
+        waitUntil(timeoutMillis = 10000) { onAllNodesWithText("支付结果正在确认", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithText("支付结果正在确认", substring = true).assertExists()
+        waitUntil(timeoutMillis = 12000) { onAllNodesWithText("支付成功，积分已扣除。").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithText("支付结果正在确认", substring = true).assertDoesNotExist()
+        assertEquals("", PaymentController.state.value.error)
+        assertEquals("", PaymentController.state.value.notice)
+        assertEquals(1, captured.count { it.first.endsWith("/confirm") })
+        assertEquals(1, captured.count { it.first.endsWith("/payment-authorizations") })
+        assertEquals(if (disconnect) 2 else 3, captured.count { it.first == "/api/v1/client/payments/$id" })
+        assertTrue(captured.none { it.first.endsWith("/equipment") })
+        if (disconnect) {
+            onNodeWithText("立即穿戴").performClick()
+            waitUntil(timeoutMillis = 5000) { onAllNodesWithText("已装备").fetchSemanticsNodes().isNotEmpty() }
+            assertEquals("""{"slot":"room.player.frame","item_id":"blue"}""", captured.single { it.first.endsWith("/equipment") }.second)
+        } else {
+            onNodeWithText("稍后再说").performClick()
+            waitUntil(timeoutMillis = 5000) { !PaymentController.state.value.visible }
+            assertTrue(captured.none { it.first.endsWith("/equipment") })
+        }
     }
 
     @Test fun portalPaymentOpensExistingConfirmationOnlyForItsOwnApp() = runDesktopComposeUiTest(width = 760, height = 900) {

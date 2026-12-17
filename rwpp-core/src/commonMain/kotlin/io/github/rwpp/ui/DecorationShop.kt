@@ -47,7 +47,7 @@ private val shopSlots = mapOf(
     "room.player.slot.frame" to "slotFrame",
 )
 
-private fun shopText(key: String, vararg args: String) = readI18n("shop.$key", I18nType.RWPP, *args)
+internal fun shopText(key: String, vararg args: String) = readI18n("shop.$key", I18nType.RWPP, *args)
 
 @Composable
 internal fun DecorationShopView(onExit: () -> Unit) {
@@ -173,9 +173,9 @@ private fun ShopBrowser(wardrobeOnly: Boolean, platform: String) {
                 Text(selected.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
                 val actionLabel = when {
-                    wardrobeOnly && equipped -> shopText("unequip")
+                    equipped -> shopText("unequip")
                     wardrobeOnly -> shopText("equip")
-                    owned -> shopText("owned")
+                    owned -> shopText("equipNow")
                     pending != null -> shopText("resume")
                     !canBuy -> shopText("closed")
                     !loggedIn -> shopText("loginToBuy")
@@ -183,8 +183,8 @@ private fun ShopBrowser(wardrobeOnly: Boolean, platform: String) {
                 }
                 Button(
                     modifier = Modifier.testTag("shop-item-action"),
-                    enabled = !acting && !loading && (wardrobeOnly ||
-                        !owned && (canBuy || pending != null) && (!loggedIn || wardrobe != null)),
+                    enabled = !acting && !loading && (owned ||
+                        !wardrobeOnly && (canBuy || pending != null) && (!loggedIn || wardrobe != null)),
                     onClick = {
                         if (platform != resolveOpenPlatformUrl() || (!wardrobeOnly && !OfficialShopVisibility.visible)) return@Button
                         if (!loggedIn) {
@@ -198,12 +198,13 @@ private fun ShopBrowser(wardrobeOnly: Boolean, platform: String) {
                             scope.launch {
                                 try {
                                     if (!AccountSession.isCurrentSession(session) || platform != resolveOpenPlatformUrl()) return@launch
-                                    if (wardrobeOnly) {
+                                    if (owned) {
                                         OfficialShopSession.equip(platform, targetSlot, if (equipped) "" else selected.id)
-                                        selectedBySlot = selectedBySlot - targetSlot
+                                        if (wardrobeOnly) selectedBySlot = selectedBySlot - targetSlot
+                                        else selectedBySlot = selectedBySlot + (targetSlot to selected.id)
                                     } else {
                                         val paymentId = pending ?: OfficialShopSession.order(platform, selected.id).paymentId
-                                        PaymentController.open(paymentId, fromShop = true)
+                                        PaymentController.openShop(paymentId, platform, selected)
                                         UI.showAccountView = true
                                     }
                                 } catch (cancel: CancellationException) {

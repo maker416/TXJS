@@ -11,6 +11,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.rwpp.account.AccountSession
+import io.github.rwpp.app.whileVisible
 import io.github.rwpp.appKoin
 import io.github.rwpp.config.resolveOpenPlatformUrl
 import io.github.rwpp.logger
@@ -20,11 +21,14 @@ import io.github.rwpp.net.shop.OfficialShopClient
 import io.github.rwpp.net.shop.ShopRelease
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import java.io.File
 import java.nio.channels.FileChannel
@@ -32,11 +36,19 @@ import java.nio.file.Files
 import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
 import java.util.UUID
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 internal object OfficialShopArt {
     const val PACK_ID = "50a9b42f-4ae0-413a-9858-e6d68fcefea7"
     private val lock = Mutex()
-    private var checkedPlatform: String? = null
+    private val refreshInterval = 10.minutes
+    private val missingInterval = 1.minutes
+    private data class MissingArt(val platform: String, val slot: String, val id: String)
+    private val requests = Channel<MissingArt>(Channel.CONFLATED)
+    private var lastCheck: TimeMark? = null
+    private var lastMissingCheck: TimeMark? = null
     private data class Selection(val platform: String, val pack: ArtThemeController.LoadedTheme?)
     private var selection by mutableStateOf<Selection?>(null)
     val theme: ArtThemeController.LoadedTheme?
@@ -47,21 +59,51 @@ internal object OfficialShopArt {
         return theme?.spec?.personalization?.slots?.get(slot)?.variants?.get(id)?.sanitized(slot)
     }
 
-    suspend fun refresh() = lock.withLock {
+    // 只在收到新的穿戴数据时检查。房间轮询不等待目录请求或美术包下载。
+    fun requestMissing(platform: String, equipped: Map<String, String>) {
+        if (equipped.isEmpty() || platform != resolveOpenPlatformUrl()) return
+        val slots = theme?.spec?.personalization?.slots
+        val missing = equipped.entries.firstOrNull { (slot, id) ->
+            id.isNotBlank() && slots?.get(slot)?.variants?.containsKey(id) != true
+        } ?: return
+        requests.trySend(MissingArt(platform, missing.key, missing.value))
+    }
+
+    suspend fun observe(http: OkHttpClient, foreground: StateFlow<Boolean>) {
         val platform = resolveOpenPlatformUrl()
-        if (!AccountSession.networkEnabled || checkedPlatform == platform && selection?.platform == platform) return@withLock
+        val client = OfficialShopClient(platform, http)
+        foreground.whileVisible {
+            refresh(platform, client, http, null)
+            while (true) {
+                val request = withTimeoutOrNull(refreshInterval) { requests.receive() }
+                if (request == null || request.platform == platform) refresh(platform, client, http, request)
+            }
+        }
+    }
+
+    private suspend fun refresh(
+        platform: String, client: OfficialShopClient, http: OkHttpClient, missing: MissingArt?,
+    ) = lock.withLock {
+        if (!AccountSession.networkEnabled || platform != resolveOpenPlatformUrl()) return@withLock
         try {
             val root = ArtThemeController.shopCacheRoot
             loadLocal(root, platform)
-            val http = appKoin.get<Net>().client
-            val release = OfficialShopClient(platform, http).catalog().release
+            if (missing == null) {
+                if (lastCheck?.elapsedNow()?.let { it < refreshInterval } == true) return@withLock
+            } else {
+                if (theme?.spec?.personalization?.slots?.get(missing.slot)?.variants?.containsKey(missing.id) == true ||
+                    lastMissingCheck?.elapsedNow()?.let { it < missingInterval } == true) return@withLock
+            }
+            val release = client.catalog().release
             installIfNewer(release, root, platform, http)
-            if (resolveOpenPlatformUrl() == platform) checkedPlatform = platform
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             logger.warn("Official shop art update failed: ${e.message}")
         }
+        // 失败也限频，取消不计入。首次发现缺图时可跳过常规定时检查间隔。
+        lastCheck = TimeSource.Monotonic.markNow()
+        if (missing != null) lastMissingCheck = lastCheck
     }
 
     suspend fun ensureRelease(release: ShopRelease?, platform: String = resolveOpenPlatformUrl()) = lock.withLock {
@@ -74,7 +116,11 @@ internal object OfficialShopArt {
     private suspend fun loadLocal(root: File, platform: String) {
         if (selection?.platform == platform) return
         val pack = withContext(Dispatchers.IO) { cached(root, platform) }
-        if (platform == resolveOpenPlatformUrl()) selection = Selection(platform, pack)
+        if (platform == resolveOpenPlatformUrl()) {
+            selection = Selection(platform, pack)
+            lastCheck = null
+            lastMissingCheck = null
+        }
     }
 
     private suspend fun installIfNewer(release: ShopRelease?, root: File, platform: String, http: OkHttpClient) {

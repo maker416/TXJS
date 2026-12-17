@@ -7,9 +7,15 @@
 
 package io.github.rwpp.theme
 
+import io.github.rwpp.account.AccountSession
 import io.github.rwpp.net.shop.OfficialShopClient
 import io.github.rwpp.logger
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -31,6 +37,60 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class OfficialShopArtTest {
+    @Test
+    fun missingEquipmentFetchesNewArtOnlyInForegroundAndCoalescesRoomUpdates() = runBlocking {
+        val root = Files.createTempDirectory("shop-room-update").toFile()
+        val oldRoot = ArtThemeController.themeRootOverride
+        val oldNetwork = AccountSession.networkEnabled
+        val property = "rwjs.openPlatform.url"
+        val oldPlatform = System.getProperty(property)
+        val foreground = MutableStateFlow(false)
+        val slot = "room.player.frame"
+        val outfit = mapOf(slot to "i523af71782db59434d7a7891236d344b")
+        suspend fun await(check: () -> Boolean) = withTimeout(5000) { while (!check()) delay(10) }
+        try {
+            logger = LoggerFactory.getLogger("OfficialShopArtTest")
+            AccountSession.networkEnabled = true
+            ArtThemeController.themeRootOverride = root
+            MockWebServer().use { server ->
+                val platform = "http://127.0.0.1:${server.port}"
+                System.setProperty(property, platform)
+                val archive = javaClass.getResourceAsStream("/official-shop/official-v1.zip")!!.use { it.readBytes() }
+                val catalog = javaClass.getResourceAsStream("/official-shop/catalog.json")!!.bufferedReader().use { it.readText() }
+                server.enqueue(MockResponse().setBody("""{"data":{"purchase_enabled":false,"point_type_id":1,"items":[]}}"""))
+                server.enqueue(MockResponse().setBody(catalog))
+                server.enqueue(MockResponse().setBody(Buffer().write(archive)))
+                val observer = launch { OfficialShopArt.observe(OkHttpClient(), foreground) }
+                try {
+                    await { foreground.subscriptionCount.value == 1 }
+                    assertEquals(0, server.requestCount)
+                    foreground.value = true
+                    await { server.requestCount == 1 }
+                    assertNull(OfficialShopArt.variant(outfit, slot))
+                    repeat(30) { OfficialShopArt.requestMissing(platform, outfit) }
+                    await { OfficialShopArt.variant(outfit, slot) != null }
+                    assertEquals(3, server.requestCount)
+                    repeat(30) { OfficialShopArt.requestMissing(platform, mapOf(slot to "unknown")) }
+                    delay(150)
+                    assertEquals(3, server.requestCount)
+                    foreground.value = false
+                    delay(50)
+                    OfficialShopArt.requestMissing(platform, outfit)
+                    foreground.value = true
+                    delay(150)
+                    assertEquals(3, server.requestCount)
+                } finally {
+                    observer.cancelAndJoin()
+                }
+            }
+        } finally {
+            AccountSession.networkEnabled = oldNetwork
+            ArtThemeController.themeRootOverride = oldRoot
+            if (oldPlatform == null) System.clearProperty(property) else System.setProperty(property, oldPlatform)
+            root.deleteRecursively()
+        }
+    }
+
     @Test
     fun goPublishedFourSlotPackSurvivesRestartAndDamagedDownload() = runBlocking {
         logger = LoggerFactory.getLogger("OfficialShopArtTest")

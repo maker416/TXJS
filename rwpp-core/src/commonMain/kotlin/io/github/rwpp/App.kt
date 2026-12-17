@@ -86,6 +86,7 @@ import io.github.rwpp.net.sync.SyncPeerPhase
 import io.github.rwpp.scripts.Render
 import io.github.rwpp.theme.ArtThemeController
 import io.github.rwpp.theme.LauncherMusicController
+import io.github.rwpp.theme.OfficialShopArt
 import io.github.rwpp.ui.*
 import io.github.rwpp.ui.UI.selectedColorSchemeName
 import io.github.rwpp.ui.UI.showAccountView
@@ -228,7 +229,9 @@ fun App(
     LaunchedEffect(shopVisible) {
         if (!shopVisible) withContext(Dispatchers.Main.immediate) { dismissHiddenDecorationShop() }
     }
-    LaunchedEffect(platformAddress) { io.github.rwpp.theme.OfficialShopArt.refresh() }
+    LaunchedEffect(platformAddress, net) {
+        if (AccountSession.networkEnabled) OfficialShopArt.observe(net.client, LauncherVisibility.visible)
+    }
     val accountSession = AccountSession.sessionSnapshotOrNull()
     LaunchedEffect(platformAddress, accountSession) {
         if (accountSession != null) {

@@ -194,7 +194,8 @@ object PersonalizedAppearanceController {
         var resolution: io.github.rwpp.net.appearance.AppearanceResolution? = null
         var resolvedAccounts = emptySet<String>()
         var resolveAt = 0L
-        val client = AppearanceClient(resolveOpenPlatformUrl())
+        val platform = resolveOpenPlatformUrl()
+        val client = AppearanceClient(platform)
         val clockJob = launch {
             LauncherVisibility.visible.whileVisible {
                 while (true) {
@@ -340,6 +341,7 @@ object PersonalizedAppearanceController {
                                     minOf(roster.expiresAt, member.expiresAt), member.equipped)
                             }
                             shopRoster = ShopRoster(captured, attemptEpoch, official)
+                            official.forEach { OfficialShopArt.requestMissing(platform, it.worn) }
                             val catalog = theme?.personalizedCatalog
                             if (theme == null || catalog == null || !OnlineGameThemeController.permitsAppearance(expectedServer, theme)) {
                                 presentation = null

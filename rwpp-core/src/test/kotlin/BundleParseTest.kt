@@ -28,6 +28,16 @@ class BundleParseTest {
     private val bundleNames = listOf("bundle_zh.toml", "bundle_en.toml")
 
     @Test
+    fun shopCheckoutKeysExistInAllBundles() {
+        bundleNames.forEach { name ->
+            val shop = Toml.parseToTomlTable(File(bundleDir, name).readText())["shop"] as TomlTable
+            listOf("equipNow", "equipFailed", "later", "equipped", "unequip").forEach { key ->
+                assertTrue((shop[key] as? TomlLiteral)?.content?.isNotBlank() == true, "$name: missing shop.$key")
+            }
+        }
+    }
+
+    @Test
     fun unitPickerHasLabelsForAllMovementTypesAndActions() {
         val keys = MovementType.entries.map { it.name } + listOf(
             "hint", "loading", "search", "clearSearch", "categories", "all", "selectedOnly", "selectAll", "selectMatches",

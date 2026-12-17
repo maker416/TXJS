@@ -17,6 +17,7 @@ import io.github.rwpp.config.MultiplayerPreferences
 import io.github.rwpp.config.resolveOpenPlatformUrl
 import io.github.rwpp.net.appearance.AppearanceClient
 import io.github.rwpp.net.appearance.ShopRoomOutfit
+import io.github.rwpp.theme.OfficialShopArt
 import kotlinx.coroutines.withContext
 import io.github.rwpp.config.resolveAccountAppKey
 import io.github.rwpp.event.EventPriority
@@ -550,6 +551,7 @@ object RoomIdentityController {
                 if (result != null && result.expiresAt in (timestamp + 1)..(timestamp + 95) &&
                     stillCurrent(name, binding.player, binding.connection) && binding.slot == binding.player.spawnPoint) {
                     outfits[name] = binding.copy(outfit = result)
+                    OfficialShopArt.requestMissing(platform, result.equipped)
                 } else outfits.remove(name)
             }
         }

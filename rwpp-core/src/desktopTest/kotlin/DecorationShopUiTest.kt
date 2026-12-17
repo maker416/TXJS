@@ -200,6 +200,23 @@ class DecorationShopUiTest {
         runOnIdle { assertTrue(OfficialShopSession.wardrobe?.equipped?.isEmpty() == true) }
     }
 
+    @Test fun ownedShopItemCanBeEquippedAndRemovedWithoutAnotherOrder() = runDesktopComposeUiTest(width = 680, height = 460) {
+        owned = true
+        runOnIdle { login() }
+        setContent { MaterialTheme { ShopBrowser(false) } }
+        awaitAction("购买 · 12 积分")
+        onNodeWithTag("shop-item-blue").performClick()
+        awaitAction("立即穿戴")
+        onNodeWithTag("shop-item-action").performClick()
+        awaitAction("卸下")
+        assertTrue(worn)
+        onNodeWithTag("shop-item-action").performClick()
+        awaitAction("立即穿戴")
+        assertFalse(worn)
+        assertEquals(2, paths.count { it.endsWith("/equipment") })
+        assertFalse(paths.contains("/api/v1/shop/orders"))
+    }
+
     @Test fun changingPlatformRejectsActionsFromTheOldCatalog() = runBlocking {
         val original = resolveOpenPlatformUrl()
         SwingUtilities.invokeAndWait { login() }

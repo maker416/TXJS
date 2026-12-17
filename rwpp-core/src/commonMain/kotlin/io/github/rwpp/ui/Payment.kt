@@ -16,6 +16,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import io.github.rwpp.AppContext
 import io.github.rwpp.account.AccountSession
+import io.github.rwpp.account.OfficialShopSession
 import io.github.rwpp.account.PaymentController
 import io.github.rwpp.i18n.I18nType
 import io.github.rwpp.i18n.readI18n
@@ -131,10 +132,22 @@ internal fun PaymentDialog(onShopDismiss: () -> Unit = {}, onBindEmail: () -> Un
                     }
                     Text(paymentText("orderId") + ": " + order.id, style = MaterialTheme.typography.bodySmall)
                     when (order.status) {
-                        "succeeded" -> AccountMessageBanner(paymentText("succeeded"))
+                        "succeeded" -> {
+                            AccountMessageBanner(paymentText("succeeded"))
+                            state.shopCheckout?.let { checkout ->
+                                val equipped = OfficialShopSession.wardrobe?.equipped?.get(checkout.slot) == checkout.itemId
+                                if (equipped) {
+                                    AccountMessageBanner(shopText("equipped"))
+                                } else {
+                                    AccountPrimaryButton(shopText("equipNow"), PaymentController::equipPurchase,
+                                        Modifier.fillMaxWidth(), enabled = !state.busy)
+                                    TextButton(onClick = dismiss, enabled = !state.busy) { Text(shopText("later")) }
+                                }
+                            }
+                        }
                         "closed" -> AccountMessageBanner(paymentText("expired"), isError = true)
                         "refunded" -> AccountMessageBanner(paymentText("refunded"))
-                        "preparing", "processing" -> AccountMessageBanner(paymentText("processing"))
+                        "preparing", "processing" -> if (state.error.isBlank()) AccountMessageBanner(paymentText("processing"))
                         "closing" -> AccountMessageBanner(paymentText("closing"))
                         "pending" -> {
                             if (order.lastError.isNotBlank()) AccountMessageBanner(paymentError(order.lastError), isError = true)
@@ -163,12 +176,14 @@ internal fun PaymentDialog(onShopDismiss: () -> Unit = {}, onBindEmail: () -> Un
             }
             if (state.busy) UiCircularProgressIndicator(Modifier.size(24.dp))
             if (localError.isNotBlank()) AccountMessageBanner(localError, isError = true)
-            if (state.error.isNotBlank()) AccountMessageBanner(paymentError(state.error), isError = true)
-            if (state.notice.isNotBlank()) AccountMessageBanner(paymentText(when (state.notice) {
-                "payment_password_saved" -> "saved"
-                "payment_code_sent" -> "codeSent"
-                else -> "processing"
-            }))
+            if (state.error.isNotBlank()) {
+                val message = if (state.error == "shop_equip_failed") shopText("equipFailed") else paymentError(state.error)
+                AccountMessageBanner(message, isError = true)
+            }
+            when (state.notice) {
+                "payment_password_saved" -> AccountMessageBanner(paymentText("saved"))
+                "payment_code_sent" -> AccountMessageBanner(paymentText("codeSent"))
+            }
         }
     }
 }
