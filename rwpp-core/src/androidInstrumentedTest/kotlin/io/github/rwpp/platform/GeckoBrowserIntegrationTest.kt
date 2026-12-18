@@ -7,6 +7,7 @@
 package io.github.rwpp.platform
 
 import android.content.Intent
+import android.graphics.Bitmap
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.MotionEvent
@@ -27,6 +28,7 @@ import org.junit.runner.RunWith
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.io.File
+import java.io.ByteArrayOutputStream
 import java.util.UUID
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.CountDownLatch
@@ -35,6 +37,8 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.mozilla.geckoview.GeckoView
 
 /** Real packaged Gecko/extension integration; no account service or public forum is changed. */
@@ -49,7 +53,19 @@ class GeckoBrowserTestActivity : ComponentActivity() {
                 override val generation = UUID.randomUUID().toString()
                 override val storageKey = key
                 override fun isActive() = true
-                override suspend fun request(method: String, params: JsonObject) = JsonObject(emptyMap())
+                override suspend fun request(method: String, params: JsonObject) = buildJsonObject {
+                    if (method == "getPlayer") {
+                        put("account_id", "101")
+                        put("nickname", "Fixture")
+                        put("has_avatar", true)
+                    } else if (method == "getAvatar" && params.isEmpty()) {
+                        val image = Bitmap.createBitmap(512, 256, Bitmap.Config.ARGB_8888)
+                        val bytes = ByteArrayOutputStream()
+                        check(image.compress(Bitmap.CompressFormat.JPEG, 90, bytes))
+                        image.recycle()
+                        put("data_url", portalAvatarDataUrl(bytes.toByteArray()))
+                    }
+                }
             }
         }
         browserState = EmbeddedBrowserState(url, gamePortalBridge = binding)
@@ -108,6 +124,7 @@ class GeckoBrowserIntegrationTest {
                             if (path == "/protected.rwmod") cookie.set(headers["cookie"])
                             if (path.startsWith("/portal/")) portalCookies.offer(headers["cookie"].orEmpty())
                             if (path == "/ready") ready.countDown()
+                            if (path == "/avatar-decoded") ready.countDown()
                             if (path == "/clicked") clicked.countDown()
                             if (path == "/upload") {
                                 val body = CharArray(headers["content-length"]!!.toInt())
@@ -130,6 +147,18 @@ class GeckoBrowserIntegrationTest {
                                 <button id="select" disabled style="width:200px;height:70px" onclick="fetch('/clicked');document.getElementById('file').click()">Select</button>
                                 <form action="/upload" method="post" enctype="multipart/form-data"><input id="file" name="mod" type="file" accept=".rwmod" style="display:none" onchange="this.form.submit()"></form>
                                 <script>$script</script></body></html>"""
+                            } else if (path == "/portal/avatar") {
+                                """<html><body><script>
+                                async function showAvatar() {
+                                  if (!(await rwGame.getPlayer()).hasAvatar) return;
+                                  const img = new Image();
+                                  img.src = (await rwGame.getAvatar()).dataUrl;
+                                  await img.decode();
+                                  if (img.naturalWidth === 256 && img.naturalHeight === 128) fetch('/avatar-decoded');
+                                }
+                                if (window.rwGame) showAvatar();
+                                else window.addEventListener('rwGameReady', showAvatar, {once:true});
+                                </script></body></html>"""
                             } else "<html><body>Complete</body></html>"
                             val download = path == "/protected.rwmod"
                             val bytes = if (download) byteArrayOf(1, 2, 3, 4) else html.toByteArray()
@@ -183,6 +212,18 @@ class GeckoBrowserIntegrationTest {
     }
     @Test fun packagedExtensionSubmitsGuestNull() { checkHandoff(null) }
     @Test fun browserWorksAfterActivityBackgroundAndResume() { checkHandoff("c".repeat(64), resumeFromBackground = true) }
+
+    @Test fun portalDecodesTheCurrentAvatarThroughThePackagedExtension() {
+        Fixture().use { fixture ->
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            val intent = Intent(context, GeckoBrowserTestActivity::class.java)
+                .putExtra("bootstrap", "${fixture.base}/portal/avatar")
+                .putExtra("portalStorageKey", UUID.randomUUID().toString())
+            ActivityScenario.launch<GeckoBrowserTestActivity>(intent).use {
+                assertTrue("Gecko did not decode the portal avatar", fixture.ready.await(30, TimeUnit.SECONDS))
+            }
+        }
+    }
 
     @Test fun portalCookiesSurviveReopeningAndStayIsolated() {
         Fixture().use { fixture ->

@@ -31,7 +31,7 @@ allprojects {
     }
 }
 
-version = "1.20.152"
+version = "1.20.155"
 
 apply(from = "packaging/browser-kernels.gradle.kts")
 

@@ -182,7 +182,7 @@ private fun GamePortalHomepage(
     platformUrl: String,
     route: LauncherPage.GamePortal,
     session: AccountSessionSnapshot,
-    accountId: Long,
+    userId: Long,
     config: ConfigIO,
     multiplayer: MultiplayerPreferences,
     client: GamePortalClient,
@@ -211,15 +211,20 @@ private fun GamePortalHomepage(
         suspend { client.game(session.token, appId, route.testAccess) }
     }
     val controller = remember(approved, session, route, client, accountApi, appKey) {
+        // playtimeIdentityOrNull() captures the application user ID together with the login session.
+        val accountClient = AccountSession.client()
         GamePortalController(
             approved = approved,
             currentSession = {
                 (launcherPage == route || retainedInRoom()) && AccountSession.isCurrentSession(session) &&
+                    AccountSession.user?.id == userId &&
                     resolveOpenPlatformUrl() == platformUrl && resolveAccountAppKey(prefs.appKey) == appKey &&
                     resolveAccountApiUrl(prefs.apiUrl) == accountApi
             },
             refresh = refresh,
             player = { client.player(session.token, appId, approved.portalRevision, route.testAccess) },
+            avatarVersion = { AccountSession.avatarVersion.takeIf { AccountSession.user?.hasAvatar == true } },
+            loadAvatar = { accountClient.getAvatar(session.token, userId) },
             authorize = { client.authorize(session.token, appId, approved.portalRevision, it, route.testAccess) },
             needsConsent = { current ->
                 val expansion = current.expansionBinding
@@ -233,7 +238,7 @@ private fun GamePortalHomepage(
             cancelPrepared = { OnlineGameThemeController.cancelPrepared(it) },
             cancelNative = { ModSyncController.cancelJoinEntry(); game.cancelJoinServer() },
             scope = scope,
-            storageKey = gamePortalStorageKey(platformUrl, accountApi, appKey, accountId, appId,
+            storageKey = gamePortalStorageKey(platformUrl, accountApi, appKey, userId, appId,
                 requireNotNull(onlineGamePortalOrigin(approved.portalUrl))),
             expansionJoinBlock = { expansion?.joinRejection() },
             preloadedExpansion = { (expansion as? PortalExpansionState.Ready)?.handle },

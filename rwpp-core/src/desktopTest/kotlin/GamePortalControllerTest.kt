@@ -13,6 +13,10 @@ import io.github.rwpp.net.games.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
+import java.awt.image.BufferedImage
+import java.io.ByteArrayOutputStream
+import javax.imageio.ImageIO
+import kotlin.io.encoding.Base64
 import kotlin.test.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -33,18 +37,96 @@ class GamePortalControllerTest {
     @AfterTest fun teardown() { Dispatchers.resetMain() }
 
     private fun controller(scope: CoroutineScope, readPlayer: suspend () -> JsonObject = { buildJsonObject { put("account_id", "200") } },
+                           avatarVersion: () -> Int? = { null },
+                           loadAvatar: suspend () -> ByteArray? = { fail("Unexpected avatar download") },
                            prepare: suspend (OnlineGame, Boolean) -> Long = { _, useArt -> art = useArt; prepares++; 7 },
                            expansionJoinBlock: () -> String? = { null },
                            onExpansionChanged: () -> Unit = {},
                            foreground: () -> Boolean = { true },
                            approved: OnlineGame = original,
                            openPayment: suspend (String, String, suspend () -> Unit) -> Unit = { _, _, _ -> }) =
-        GamePortalController(approved, { current }, { game }, readPlayer,
+        GamePortalController(approved, { current }, { game }, readPlayer, avatarVersion, loadAvatar,
             { buildJsonObject { put("code", "a".repeat(64)) } }, { consent }, prepare,
             { cancelledTokens += it }, { cancelNative++ }, scope,
             expansionJoinBlock = expansionJoinBlock, onExpansionChanged = onExpansionChanged,
             foreground = foreground, openPayment = openPayment)
             .also { it.bindEvents { _, data -> events += data } }
+
+    private fun jpeg(width: Int = 16, height: Int = 16) = ByteArrayOutputStream().also {
+        check(ImageIO.write(BufferedImage(width, height, BufferedImage.TYPE_INT_RGB), "jpeg", it))
+    }.toByteArray()
+
+    @Test fun avatarIsLazyBoundedAndCachedOnlyForTheCurrentVersion() = runTest {
+        var version: Int? = null
+        var downloads = 0
+        val bytes = jpeg(1024, 512)
+        val subject = controller(this, avatarVersion = { version }, loadAvatar = { downloads++; bytes })
+        val empty = JsonObject(emptyMap())
+        assertEquals(JsonPrimitive(false), subject.request("getPlayer", empty)["has_avatar"])
+        assertEquals(empty, subject.request("getAvatar", empty))
+        version = 0
+        assertEquals(JsonPrimitive(true), subject.request("getPlayer", empty)["has_avatar"])
+        assertEquals(0, downloads)
+        val first = subject.request("getAvatar", empty)
+        assertEquals(setOf("data_url"), first.keys)
+        val url = first.getValue("data_url").jsonPrimitive.content
+        val prefix = "data:image/jpeg;base64,"
+        assertTrue(url.startsWith(prefix))
+        val image = ImageIO.read(Base64.decode(url.removePrefix(prefix)).inputStream())
+        assertEquals(256, image.width)
+        assertEquals(128, image.height)
+        assertEquals(first, subject.request("getAvatar", empty))
+        assertEquals(1, downloads)
+        version = 1
+        subject.request("getAvatar", empty)
+        assertEquals(2, downloads)
+        game = original.copy(portalRevision = 4)
+        assertEquals("portal_changed", assertFailsWith<GamePortalException> { subject.request("getAvatar", empty) }.code)
+        game = original
+        version = null
+        assertEquals(empty, subject.request("getAvatar", empty))
+        assertEquals(2, downloads)
+    }
+
+    @Test fun concurrentAvatarRequestsShareOneDownloadAndDiscardLateResults() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        var downloads = 0
+        var version = 0
+        var onDownload: () -> Unit = {}
+        val subject = controller(this, avatarVersion = { version }, loadAvatar = {
+            downloads++
+            gate.await()
+            onDownload()
+            jpeg()
+        })
+        suspend fun avatar() = subject.request("getAvatar", JsonObject(emptyMap()))
+        val first = async { avatar() }
+        val second = async { avatar() }
+        runCurrent()
+        assertEquals(1, downloads)
+        gate.complete(Unit)
+        assertEquals(first.await(), second.await())
+        assertEquals(1, downloads)
+        version++
+        onDownload = { version++ }
+        assertEquals("avatar_changed", assertFailsWith<GamePortalException> { avatar() }.code)
+        onDownload = { current = false }
+        assertEquals("session_expired", assertFailsWith<GamePortalException> { avatar() }.code)
+    }
+
+    @Test fun missingAndInvalidAvatarResponsesAreNotCached() = runTest {
+        var response: ByteArray? = null
+        var foreground = true
+        val subject = controller(this, avatarVersion = { 0 }, loadAvatar = { response }, foreground = { foreground })
+        val empty = JsonObject(emptyMap())
+        assertEquals(empty, subject.request("getAvatar", empty))
+        response = "<html>not an avatar</html>".encodeToByteArray()
+        assertEquals("avatar_unavailable", assertFailsWith<GamePortalException> { subject.request("getAvatar", empty) }.code)
+        response = jpeg()
+        assertTrue("data_url" in subject.request("getAvatar", empty))
+        foreground = false
+        assertEquals("portal_in_background", assertFailsWith<GamePortalException> { subject.request("getAvatar", empty) }.code)
+    }
 
     @Test fun paymentRechecksThePortalAfterPreviewAndRequiresTheSameDocument() = runTest {
         val id = "22222222-2222-3333-4444-555555555555"

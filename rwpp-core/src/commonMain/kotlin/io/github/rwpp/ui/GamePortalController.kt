@@ -13,9 +13,12 @@ import io.github.rwpp.net.ConnectionFailure
 import io.github.rwpp.net.games.*
 import io.github.rwpp.net.payment.PaymentRules
 import io.github.rwpp.platform.GamePortalBridge
+import io.github.rwpp.platform.portalAvatarDataUrl
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
@@ -47,6 +50,8 @@ internal class GamePortalController(
     private val currentSession: () -> Boolean,
     private val refresh: suspend () -> OnlineGame?,
     private val player: suspend () -> JsonObject,
+    private val avatarVersion: () -> Int?,
+    private val loadAvatar: suspend () -> ByteArray?,
     private val authorize: suspend (String) -> JsonObject,
     private val needsConsent: suspend (OnlineGame) -> Boolean,
     private val prepare: suspend (OnlineGame, Boolean) -> Long,
@@ -74,6 +79,8 @@ internal class GamePortalController(
     private val receipts = LinkedHashMap<Pair<Long, String>, Receipt>()
     private val mutable = MutableStateFlow(GamePortalUiState())
     private var expansionStatus = buildJsonObject { put("state", "not_started") }
+    private val avatarMutex = Mutex()
+    private var cachedAvatar: Pair<Int, JsonObject>? = null
     val state: StateFlow<GamePortalUiState> = mutable
 
     fun bindEvents(emitter: (String, JsonObject) -> Unit) { emit = emitter }
@@ -104,7 +111,16 @@ internal class GamePortalController(
     override suspend fun request(method: String, params: JsonObject): JsonObject = withContext(Dispatchers.Main.immediate) {
         checkActive()
         when (method) {
-            "getPlayer" -> { fresh(); player().also { checkActive() } }
+            "getPlayer" -> {
+                fresh()
+                val profile = player()
+                checkActive()
+                JsonObject(profile + ("has_avatar" to JsonPrimitive(avatarVersion() != null)))
+            }
+            "getAvatar" -> {
+                fresh()
+                getAvatar()
+            }
             "authorize" -> {
                 val nonce = params.text("nonce").orEmpty()
                 if (!GamePortalClient.validNonce(nonce)) throw GamePortalException("invalid_nonce")
@@ -155,6 +171,26 @@ internal class GamePortalController(
             }
             else -> throw GamePortalException("unsupported_method")
         }
+    }
+
+    // One cache per portal/account. Recheck after waiting for a concurrent download and before publishing.
+    private suspend fun getAvatar(): JsonObject = avatarMutex.withLock {
+        checkActive()
+        val version = avatarVersion()
+        cachedAvatar?.takeIf { it.first == version }?.let { return@withLock it.second }
+        cachedAvatar = null
+        if (version == null) return@withLock JsonObject(emptyMap())
+        val dataUrl = try {
+            loadAvatar()?.let { bytes -> withContext(Dispatchers.Default) { portalAvatarDataUrl(bytes) } }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            throw GamePortalException("avatar_unavailable")
+        }
+        checkActive()
+        if (version != avatarVersion()) throw GamePortalException("avatar_changed")
+        if (dataUrl == null) return@withLock JsonObject(emptyMap())
+        buildJsonObject { put("data_url", dataUrl) }.also { cachedAvatar = version to it }
     }
 
     private fun startJoin(params: JsonObject): JsonObject {
@@ -295,6 +331,7 @@ internal class GamePortalController(
 
     fun close() {
         active = false
+        cachedAvatar = null
         cancelJoin()
         emit = { _, _ -> }
     }

@@ -40,7 +40,12 @@ function createRWGame(transport) {
     }
   });
   return Object.freeze({
-    getPlayer: () => invoke('getPlayer', {}).then(player => ({ accountId: player.account_id, nickname: player.nickname })),
+    getPlayer: () => invoke('getPlayer', {}).then(player => ({
+      accountId: player.account_id, nickname: player.nickname, hasAvatar: player.has_avatar === true,
+    })),
+    getAvatar: () => invoke('getAvatar', {}).then(avatar =>
+      typeof avatar?.data_url === 'string' && avatar.data_url.startsWith('data:image/jpeg;base64,')
+        ? { dataUrl: avatar.data_url } : null),
     authorize: options => {
       if (!own(options) || typeof options.nonce !== 'string' || options.nonce.length < 32 || options.nonce.length > 128) return Promise.reject(Object.assign(new Error('A website nonce is required'), { code: 'invalid_nonce' }));
       return invoke('authorize', { nonce: options.nonce }).then(value => ({ code: value.code, expires_at: value.expires_at, game_app_id: value.game_app_id }));

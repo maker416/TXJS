@@ -436,6 +436,19 @@ class AccountApiClientTest {
         val recorded = server.takeRequest(2, TimeUnit.SECONDS)!!
         assertEquals("GET", recorded.method)
         assertEquals("/api/v1/users/2/avatar", recorded.path)
+        assertEquals("ak_test", recorded.getHeader("X-App-Key"))
+        assertEquals("Bearer tok", recorded.getHeader("Authorization"))
+    }
+
+    @Test
+    fun getAvatarRejectsRedirectsAndOversizedBodies() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", server.url("/other")))
+        server.enqueue(MockResponse().setBody("x".repeat(1024 * 1024 + 1)))
+        server.enqueue(MockResponse().setChunkedBody("x".repeat(1024 * 1024 + 1), 8192))
+        repeat(3) {
+            assertFailsWith<AccountApiException> { client.getAvatar("tok", 2) }
+            assertEquals("/api/v1/users/2/avatar", server.takeRequest(2, TimeUnit.SECONDS)?.path)
+        }
     }
 
     @Test

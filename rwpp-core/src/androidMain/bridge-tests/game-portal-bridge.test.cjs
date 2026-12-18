@@ -42,12 +42,25 @@ test('trusted handshake exposes Promise API and sends only structured parameters
   const result = p.page.rwGame.getPlayer(); await new Promise(resolve => setImmediate(resolve));
   const envelope = p.sent.at(-1).payload;
   assert.equal(envelope.method, 'getPlayer'); assert.deepEqual(Object.keys(envelope.params), []);
-  p.receive({ type: 'reply', payload: { v: 1, id: envelope.id, ok: true, result: { account_id: '9223372036854775807', nickname: '玩家', token: 'must-not-expose', email: 'must-not-expose' } } });
-  assert.deepEqual(await result, { accountId: '9223372036854775807', nickname: '玩家' });
+  p.receive({ type: 'reply', payload: { v: 1, id: envelope.id, ok: true, result: { account_id: '9223372036854775807', nickname: '玩家', has_avatar: true, token: 'must-not-expose', email: 'must-not-expose' } } });
+  assert.deepEqual(await result, { accountId: '9223372036854775807', nickname: '玩家', hasAvatar: true });
   const authorization = p.page.rwGame.authorize({ nonce: 'a'.repeat(64), app_id: 'forged' }); await new Promise(resolve => setImmediate(resolve));
   const auth = p.sent.at(-1).payload; assert.deepEqual(Object.keys(auth.params), ['nonce']);
   p.receive({ type: 'reply', payload: { v: 1, id: auth.id, ok: true, result: { code: 'one-use-code', expires_at: 1234, game_app_id: 'reviewed-game', jwt: 'must-not-expose' } } });
   assert.deepEqual(await authorization, { code: 'one-use-code', expires_at: 1234, game_app_id: 'reviewed-game' });
+});
+test('Android getAvatar sends no account selector and returns only a JPEG data URL or null', async () => {
+  const p = fixture(); p.receive({ type: 'init', origin: 'https://game.example' });
+  const dataUrl = 'data:image/jpeg;base64,/9j/2Q==';
+  for (const result of [{ data_url: dataUrl, token: 'hidden', user_id: 42 }, {}, { data_url: 'https://other.example' }]) {
+    const pending = p.page.rwGame.getAvatar({ userId: 42, accountId: 'forged' });
+    await new Promise(resolve => setImmediate(resolve));
+    const request = p.sent.at(-1).payload;
+    assert.equal(request.method, 'getAvatar');
+    assert.deepEqual(Object.keys(request.params), []);
+    p.receive({ type: 'reply', payload: { v: 1, id: request.id, ok: true, result } });
+    assert.deepEqual(await pending, result.data_url === dataUrl ? { dataUrl } : null);
+  }
 });
 test('join events use camelCase, unsubscribe works, disconnect rejects pending requests', async () => {
   const p = fixture(); p.receive({ type: 'init', origin: 'https://game.example' });
@@ -121,14 +134,22 @@ test('desktop injected SDK has valid syntax, only installs in main frame, and us
   const nativeSource = fs.readFileSync(path.join(__dirname, '../../desktopMain/kotlin/io/github/rwpp/platform/GamePortalBrowser.desktop.kt'), 'utf8');
   const injection = nativeSource.split('internal fun gamePortalDesktopInjection(): String = """')[1].split('""".trimIndent()')[0].replace('${GamePortalBrowserSDK.source}', sdk);
   const records = [], events = [];
-  const window = { rwGameQuery: request => { const envelope = JSON.parse(request.request); records.push(envelope); request.onSuccess(JSON.stringify({v:1,id:envelope.id,ok:true,result:{account_id:'101',nickname:'native'}})); }, dispatchEvent: event => events.push(event.type) };
+  const dataUrl = 'data:image/jpeg;base64,/9j/2Q==';
+  const window = { rwGameQuery: request => {
+    const envelope = JSON.parse(request.request); records.push(envelope);
+    const result = envelope.method === 'getAvatar' ? { data_url: dataUrl, token: 'hidden' } : { account_id: '101', nickname: 'native', has_avatar: false };
+    request.onSuccess(JSON.stringify({v:1,id:envelope.id,ok:true,result}));
+  }, dispatchEvent: event => events.push(event.type) };
   window.top = window;
   vm.runInNewContext(injection, { window, Event: class {constructor(type){this.type=type;}}, Promise, crypto: require('node:crypto').webcrypto });
   const player = await window.rwGame.getPlayer();
-  assert.deepEqual(JSON.parse(JSON.stringify(player)),{accountId:'101',nickname:'native'});
+  assert.deepEqual(JSON.parse(JSON.stringify(player)),{accountId:'101',nickname:'native',hasAvatar:false});
   assert.equal(records[0].method,'getPlayer'); assert.deepEqual(events,['rwGameReady']);
   await window.rwGame.joinServer({ serverId: 's-1', requestId: 'r-1', anonymous: true });
   assert.deepEqual(records[1].params, { server_id: 's-1', request_id: 'r-1', anonymous: true });
+  assert.deepEqual(JSON.parse(JSON.stringify(await window.rwGame.getAvatar())), { dataUrl });
+  assert.equal(records[2].method, 'getAvatar');
+  assert.deepEqual(records[2].params, {});
   const frame = { top: {} };
   vm.runInNewContext(injection,{window:frame}); assert.equal(frame.rwGame,undefined);
 });

@@ -26,6 +26,7 @@ import java.net.URLEncoder
 
 private const val API_PREFIX = "/api/v1"
 private const val APP_KEY_HEADER = "X-App-Key"
+private const val MAX_AVATAR_BYTES = 1024L * 1024
 private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 private val EMPTY_BODY: RequestBody = ByteArray(0).toRequestBody(null, 0, 0)
 
@@ -384,12 +385,18 @@ class AccountApiClient(
         }
         val request = builder.get().build()
         try {
-            http.useCancellable(request) { response ->
+            val avatarHttp = http.newBuilder().followRedirects(false).followSslRedirects(false).build()
+            avatarHttp.useCancellable(request) { response ->
                 if (response.code == 404) return@useCancellable null
                 if (!response.isSuccessful) {
-                    throw response.toAccountException(response.body?.string().orEmpty())
+                    throw response.toAccountException(response.peekBody(8192).string())
                 }
-                response.body?.bytes() ?: ByteArray(0)
+                val body = response.body ?: throw IOException("Missing avatar")
+                val source = body.source()
+                if (body.contentLength() > MAX_AVATAR_BYTES || source.request(MAX_AVATAR_BYTES + 1)) {
+                    throw IOException("Avatar too large")
+                }
+                source.readByteArray()
             }
         } catch (e: AccountApiException) {
             throw e

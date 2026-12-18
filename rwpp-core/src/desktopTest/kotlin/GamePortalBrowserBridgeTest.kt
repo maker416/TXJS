@@ -39,6 +39,23 @@ class GamePortalBrowserBridgeTest {
     }
     private val request = """{"v":1,"id":"r-1","method":"getPlayer","params":{}}"""
 
+    @Test fun avatarOnlyAcceptsAnEmptyRequestFromTheTrustedMainFrame() = runTest {
+        val binding = Binding()
+        val dispatcher = GamePortalBrowserDispatcher(binding)
+        val url = "https://game.example/portal"
+        val epoch = dispatcher.beginDocument(url)
+        val avatar = request.replace("getPlayer", "getAvatar")
+        assertNull(dispatcher.dispatch(avatar, url, false, epoch))
+        assertNull(dispatcher.dispatch(avatar, "https://other.example/", true, epoch))
+        for (selector in listOf("user_id", "account_id", "url", "token")) {
+            val forged = avatar.replace("{}", """{"$selector":"other"}""")
+            assertTrue(dispatcher.dispatch(forged, url, true, epoch)!!.contains("invalid_request"))
+        }
+        assertEquals(0, binding.calls)
+        assertTrue(dispatcher.dispatch(avatar, url, true, epoch)!!.contains("\"ok\":true"))
+        assertEquals(JsonObject(emptyMap()), binding.received)
+    }
+
     @Test fun exactOriginAndMainFrameAreRequired() = runTest {
         assertEquals("https://game.example", gamePortalOrigin("https://GAME.EXAMPLE:443/portal?x=1#game"))
         assertEquals("http://[::1]:18082", gamePortalOrigin("http://[::1]:18082/game"))

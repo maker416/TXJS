@@ -18,11 +18,12 @@
     const page = window.wrappedJSObject;
     if (!page || !page.Promise || !page.Object) return;
     const api = createRWGame(transport), output = new page.Object();
-    for (const method of ['getPlayer', 'authorize', 'getServers', 'getExpansionStatus', 'joinServer', 'cancelJoin', 'openPayment']) {
+    for (const method of ['getPlayer', 'getAvatar', 'authorize', 'getServers', 'getExpansionStatus', 'joinServer', 'cancelJoin', 'openPayment']) {
       exportFunction((arg) => new page.Promise(exportFunction((resolve, reject) => {
         let safe;
         try {
-          if (typeof arg === 'string' || arg === undefined) safe = arg;
+          if (method === 'getAvatar') safe = undefined;
+          else if (typeof arg === 'string' || arg === undefined) safe = arg;
           else if (arg && typeof arg === 'object') {
             if (method === 'authorize') safe = { nonce: arg.nonce };
             else if (method === 'joinServer') safe = { serverId: arg.serverId, requestId: arg.requestId, anonymous: arg.anonymous };
@@ -30,7 +31,7 @@
             else if (method === 'getExpansionStatus') safe = {};
             else safe = { requestId: arg.requestId };
           }
-          Promise.resolve(api[method](safe)).then(value => resolve(cloneInto(value, page)), error => {
+          Promise.resolve(api[method](safe)).then(value => resolve(value === null ? null : cloneInto(value, page)), error => {
             const failure = new page.Error(error?.message || 'Portal request failed'); failure.code = error?.code || 'request_failed'; reject(failure);
           });
         } catch (_) { reject(new page.Error('Invalid portal request')); }

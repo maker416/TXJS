@@ -32,12 +32,15 @@ import org.junit.Assume.assumeFalse
 import org.junit.Assume.assumeTrue
 import java.awt.GraphicsEnvironment
 import java.awt.Rectangle
+import java.awt.image.BufferedImage
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.InetSocketAddress
 import java.util.UUID
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import javax.imageio.ImageIO
 import javax.swing.JDialog
 import javax.swing.SwingUtilities
 import kotlin.test.Test
@@ -53,6 +56,9 @@ class GamePortalBrowserNativeTest {
         val layers = Class.forName("io.github.rwpp.desktop.DesktopWindowLayers")
         layers.getMethod("install").invoke(layers.getField("INSTANCE").get(null))
         prepareDesktopKernelForTest()
+        val avatar = portalAvatarDataUrl(ByteArrayOutputStream().also {
+            check(ImageIO.write(BufferedImage(512, 256, BufferedImage.TYPE_INT_RGB), "jpeg", it))
+        }.toByteArray())
         val probes = LinkedBlockingQueue<JsonObject>()
         val externalNavigations = LinkedBlockingQueue<String>()
         val externalNavigation: (String) -> Unit = { externalNavigations.offer(it) }
@@ -110,9 +116,10 @@ class GamePortalBrowserNativeTest {
                 diagnostic({loaded:true});
                 setTimeout(()=>diagnostic({bridge:typeof window.rwGame,query:typeof window.rwGameQuery}),2000);
                 async function start(){const player=await rwGame.getPlayer(),servers=await rwGame.getServers();
+                  const image=new Image();image.src=(await rwGame.getAvatar()).dataUrl;await image.decode();
                   const auth=await rwGame.authorize({nonce:'a'.repeat(64)});
                   const payment=await rwGame.openPayment({paymentId:'11111111-2222-3333-4444-555555555555'});
-                  await report('$marker',{bridge:typeof rwGame,player,servers,auth,payment,requestCookies:${JsonPrimitive(requestCookies)}});
+                  await report('$marker',{bridge:typeof rwGame,player,avatarWidth:image.naturalWidth,servers,auth,payment,requestCookies:${JsonPrimitive(requestCookies)}});
                   const iframe=document.createElement('iframe');iframe.src='/frame';document.body.appendChild(iframe);
                   const popup=window.open('about:blank','portal-bridge-test');
                   fetch('/probe',{method:'POST',body:JSON.stringify({marker:'popup',bridge:popup?typeof popup.rwGame:'blocked',closed:popup?popup.closed:true})});
@@ -155,7 +162,8 @@ class GamePortalBrowserNativeTest {
             override fun isActive() = true
             override fun isInteractive() = pageVisible.value
             override suspend fun request(method: String, params: JsonObject): JsonObject = when (method) {
-                "getPlayer" -> buildJsonObject { put("account_id", "123456789012345678"); put("nickname", "测试玩家") }
+                "getPlayer" -> buildJsonObject { put("account_id", "123456789012345678"); put("nickname", "测试玩家"); put("has_avatar", true) }
+                "getAvatar" -> buildJsonObject { put("data_url", avatar) }
                 "authorize" -> buildJsonObject { put("code", "one-use-native-test"); put("expires_at", 1800000000); put("game_app_id", "game-native-test") }
                 "openPayment" -> {
                     assertEquals(buildJsonObject { put("payment_id", "11111111-2222-3333-4444-555555555555") }, params)
@@ -233,6 +241,8 @@ class GamePortalBrowserNativeTest {
                 assertEquals(JsonPrimitive(null as String?), found["local"])
                 assertEquals(JsonPrimitive(null as String?), found["indexed"])
                 assertEquals("123456789012345678", (found["player"] as JsonObject)["accountId"]?.jsonPrimitive?.content)
+                assertEquals(JsonPrimitive(true), (found["player"] as JsonObject)["hasAvatar"])
+                assertEquals(JsonPrimitive(256), found["avatarWidth"])
                 assertEquals(buildJsonObject { put("opened", true) }, found["payment"])
                 assertTrue(!found.toString().contains("must-not-expose"))
                 assertEquals("undefined", probe("frame")["bridge"]?.jsonPrimitive?.content)
